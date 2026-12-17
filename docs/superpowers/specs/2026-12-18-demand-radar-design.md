@@ -1,0 +1,185 @@
+# Demand Radar: Design Spec
+
+Date: 2026-12-18
+Status: Draft for review
+Working name: `demand-radar` (alternative: `reddit-extension-scout`)
+
+## 1. Purpose
+
+Upgrade the manual Reddit research process (see `reddit-chrome-extension-opportunities.md`) into a repeatable, evidence-first research application. It finds product opportunities from public discussions, validates them, reviews them adversarially, and renders reports. Chrome extensions are the first product lens. More sources and lenses must be addable without changing the core.
+
+### Goals
+- Standalone Python app that calls the Claude API (no dependency on a Claude Code session).
+- Every source is an MCP server accessed through one `Source` interface. Reddit (the user's own MCP) is first.
+- A cache layer under the source interface so repeated calls are free and runs can resume.
+- A SQLite evidence database that is the single store between stages.
+- A validation stage with a plugin interface; version 1 ships willingness-to-pay (WTP) mining.
+- A multi-agent review panel (advocate, skeptic, scorer) with code-enforced evidence rules.
+- Better outputs: report (Markdown/PDF, light and dark), interactive HTML dashboard, per-idea briefs, MVP spec generator.
+- A pluggable "lens" so the product type can change later.
+
+### Non-goals (version 1)
+- Retry and backoff logic (the user's own Reddit MCP handles reliability).
+- Validators other than WTP (competitor teardown, independence gate, trend check come later as plugins).
+- Queue or distributed workers.
+- A hosted service or multi-user features.
+- Posting anywhere on Reddit or any source. Read-only.
+
+## 2. Decisions
+
+| Decision | Choice |
+|---|---|
+| Runtime | Standalone app calling the Claude API |
+| Language | Python |
+| Source access | MCP client for every source |
+| Domain scope | Pluggable lens; Chrome extension lens first |
+| First validator | Willingness-to-pay mining |
+| Architecture | Staged pipeline around an evidence database, with one bounded agent loop in the collect stage |
+
+Rejected: a single orchestrator agent driving the whole run (hard to reproduce and test, costly), and an event-driven queue (too heavy for a single-user tool; stage boundaries leave room to adopt one later).
+
+## 3. Architecture
+
+Stages: 1 Collect, 2 Extract, 3 Cluster, 4 Validate, 5 Review, 6 Score, 7 Render. Each stage reads from and writes to the SQLite evidence database only. Nothing is passed between stages in memory, so any stage can be re-run, resumed or inspected alone.
+
+```
+Sources (MCP servers) -> Source interface -> Cache -> 1 Collect (agent loop)
+   -> SQLite evidence DB <-> 2 Extract -> 3 Cluster -> 4 Validate -> 5 Review -> 6 Score
+   -> 7 Render (report, dashboard, briefs, spec)
+Lens config (rubric, filters, prompts) plugs into stages 2 to 6.
+```
+
+Determinism boundary: LLM calls occur only in collect, extract, validate (WTP) and review. Cluster inputs, score maths, caps and rendering are plain code over stored data, so re-ranking costs nothing.
+
+Plugin points: sources, validators, renderers, lenses. Each is registered by name.
+
+## 4. Data model (SQLite)
+
+| Table | Purpose | Key columns |
+|---|---|---|
+| `runs` | one pipeline execution | id, lens, started_at, config_hash |
+| `items` | a source document (thread, post, issue, review) | id, source, external_id, url, title, author_hash, created_at, engagement, body, fetched_at |
+| `comments` | children of an item | id, item_id, parent_id, body, score |
+| `claims` | an atomic statement extracted by the LLM | id, item_id, comment_id, quote, kind, role, extractor_version |
+| `ideas` | a clustered opportunity | id, run_id, title, problem, lens_data (JSON), manual_override |
+| `idea_claims` | idea to claim links | idea_id, claim_id, stance (supports or contradicts) |
+| `validations` | validator results | idea_id, validator, result (JSON), model, created_at |
+| `reviews` | review panel output | idea_id, agent, argument, cited_claim_ids, verdict |
+| `scores` | per-criterion scores | idea_id, criterion, value, rationale, scorer_version, run_seed |
+| `llm_calls` | audit and cost log | stage, model, prompt_hash, tokens, cost |
+| `cache` | cached source responses | key, source, request_json, response_json, fetched_at, ttl |
+
+`claims.kind` is one of: explicit_demand, implicit_demand, wtp_direct, wtp_indirect, competitor_mention, counter_evidence.
+
+Schema changes are numbered SQL migration files applied at startup.
+
+### Enforced invariants
+1. **Quote check.** A claim is stored only if its `quote` occurs verbatim in the stored body of the item or comment it cites. Failing claims are dropped and logged.
+2. **Citation check.** Review agents and score rationales may cite only claim IDs that exist and belong to that idea. A bad citation triggers one redo, then the output is rejected.
+3. **Independence is computed, never typed.** The count of independent discussions is a query over distinct threads, distinct author hashes and distinct sources.
+4. **Privacy.** Authors are stored as salted hashes. Renderers show role labels or hashes, never raw usernames.
+
+## 5. Cache
+
+Located below the `Source` interface. Key is a hash of source, tool name and parameters.
+
+- Hit and not expired: return the stored response with no MCP call.
+- Miss or expired: call the MCP, store the response, return it.
+- TTLs by request type: searches about 1 day; closed threads and their comments long-lived (weeks).
+- `--refresh` bypasses the cache.
+- No retry logic. A failed call raises, is recorded on the work item, and is picked up by `resume`.
+- The cache doubles as a raw archive that the quote check can verify against.
+
+## 6. Pipeline stages
+
+### 6.1 Collect
+A bounded agent (hard caps on MCP calls and tokens per run) takes the lens's seed communities and query styles ("is there any tool to...", "alternative to...", "wish there was..."), proposes queries, runs them through the `Source` layer and picks threads to read. It sees the yield of new items per query and stops when queries stop paying off. Items and comments go to the DB. Self-promotion and bot posts are flagged at ingest by lens ignore rules and kept only as competitor evidence.
+
+### 6.2 Extract
+Per item, an LLM call returns schema-validated claims (kind, speaker role, verbatim quote). The quote check drops unsupported claims. Calls are batched and cached by (item hash, extractor version).
+
+### 6.3 Cluster
+Embed claims, group them into candidate ideas, and have an LLM name and describe each cluster. Grouping is deterministic given the embeddings. A cluster needs at least one demand claim to become an idea. The independence count is computed here. Manual merge and split overrides are stored and re-applied on later runs.
+
+### 6.4 Validate
+Plugin interface: `validate(idea, db) -> result`, registered by name.
+
+Version 1 validator, **WTP mining**: gathers existing wtp claims, runs targeted searches for price and spend signals tied to the idea's competitors (price complaints, "I pay $X", switching because of cost, quote requests), and classifies each signal as direct WTP, indirect WTP or frustration only. Frustration alone is never counted as WTP.
+
+### 6.5 Review panel
+| Agent | Job |
+|---|---|
+| Advocate | Builds the strongest honest case from the evidence |
+| Skeptic | Attacks it: overlapping evidence, vendor posts, missing payment proof, crowded market, things an extension cannot do |
+| Scorer | Scores each rubric criterion with a one-line rationale after reading both arguments |
+
+Rules: all arguments cite claim IDs (invariant 2). Scorer is blind to the idea's current rank and runs 3 times with different seeds; the median is used. If the spread on a criterion exceeds a configured threshold the idea is marked unstable. Models per role are set in config. The panel runs only on ideas passing a cheap demand pre-filter.
+
+### 6.6 Score
+Plain code. The lens supplies weights (default: severity 20, repeated demand 20, WTP 20, extension suitability 15, market 10, competition 10, MVP feasibility 5). Hard caps: WTP is capped unless at least one direct WTP claim exists; fewer than 3 independent discussions forces the label Weak. Re-weighting re-ranks without LLM calls.
+
+### 6.7 Error handling and budgets
+A failed LLM call or schema mismatch marks the work item `failed` with a reason and the run continues. `resume` re-runs only failed and missing work. Token and MCP-call budgets stop a run cleanly with a partial, usable database.
+
+## 7. Outputs
+
+All renderers read only from the database.
+
+1. **Full report** (Markdown, then PDF via Edge headless; light and dark themes): table of contents, executive summary, ranked ideas, final analysis, evidence index. LLM prose is limited to summaries and must cite claim IDs.
+2. **Interactive HTML dashboard**: one self-contained file with embedded JSON. Sortable ranking, filters (source, validation strength, score), weight sliders that re-rank live, per-idea evidence drawer with original links and the advocate and skeptic arguments side by side.
+3. **One-page brief per idea**: problem, who, evidence counts including independence, WTP findings, competitors, MVP outline, biggest risk. PDF export.
+4. **MVP spec** (`spec <idea-id>`): Manifest V3 permission plan, architecture sketch, features, monetization and an interview kit. Marked as draft because it goes beyond the evidence.
+5. **Run diff** (later): changes between two runs.
+
+Renderers print role or hashed author labels only, and flag vendor-authored and title-only evidence.
+
+## 8. Project layout
+
+```
+demand-radar/
+  pyproject.toml
+  lenses/chrome_extension/   rubric.yaml, prompts/, ignore_rules.yaml
+  src/demandradar/
+    core/        db.py, migrations/, models.py, config.py, budget.py
+    sources/     base.py, mcp_client.py, cache.py, reddit.py
+    stages/      collect.py, extract.py, cluster.py, validate.py, review.py, score.py
+    validators/  wtp.py
+    llm/         client.py, schemas.py, prompt loader
+    render/      report.py, dashboard.py, brief.py, spec.py, pdf.py
+    cli.py       demandradar run | resume | rerank | render | spec <id>
+  tests/
+  docs/superpowers/specs/
+```
+
+## 9. Testing
+
+- Unit tests: quote check, citation check, score maths, caps, independence queries, cache hit, miss and expiry.
+- Fakes: a recorded `FakeSource` and a `FakeLLM` returning fixed JSON, so the full pipeline runs offline in seconds.
+- Golden test: replay the 14-idea evidence of the current report through extract to score; the ranking must be stable and every quote must verify.
+- Contract tests: every `Source` and validator plugin passes the same interface test.
+- Live smoke test against the user's Reddit MCP: optional, never run by default.
+
+## 10. Build order
+
+Each step is usable on its own.
+1. Core: DB, migrations, models, config, budget.
+2. Source layer: MCP client, cache, Reddit source.
+3. Extract with quote check, then cluster.
+4. Scoring and the plain report renderer (first end-to-end run).
+5. WTP validator.
+6. Review panel.
+7. Dashboard, briefs, PDF themes.
+8. MVP spec generator, then monitors and run diffs.
+
+## 11. Risks
+
+- Extraction quality depends on prompts. Mitigation: golden test and a small hand-labelled set.
+- Embedding clustering may merge or split ideas wrongly. Mitigation: manual merge and split in the dashboard, stored as overrides.
+- LLM cost on large runs. Mitigation: budgets, pre-filter, input-hash caching.
+- WTP evidence may stay sparse on public forums; the app reports this honestly instead of inflating scores.
+
+## 12. Open items for the implementation plan
+
+- Embedding model choice and the clustering threshold.
+- Exact TTL values.
+- How the user's MCP server is configured (command or URL) in `config`.
