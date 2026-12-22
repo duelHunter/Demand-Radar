@@ -69,7 +69,7 @@ Plugin points: sources, validators, renderers, lenses. Each is registered by nam
 | `llm_calls` | audit and cost log | stage, model, prompt_hash, tokens, cost |
 | `cache` | cached source responses | key, source, request_json, response_json, fetched_at, ttl |
 
-`claims.kind` is one of: explicit_demand, implicit_demand, wtp_direct, wtp_indirect, competitor_mention, counter_evidence.
+`claims.kind` is one of: explicit_demand, implicit_demand, wtp_direct, wtp_spend, wtp_market, wtp_cost, competitor_mention, counter_evidence. Claims also carry an optional `buyer_type` (individual, professional, business). `ideas` gains `payment_status` (proven, likely, unproven) and `buyer_type`, both computed in code from claims.
 
 Schema changes are numbered SQL migration files applied at startup.
 
@@ -104,7 +104,19 @@ Embed claims, group them into candidate ideas, and have an LLM name and describe
 ### 6.4 Validate
 Plugin interface: `validate(idea, db) -> result`, registered by name.
 
-Version 1 validator, **WTP mining**: gathers existing wtp claims, runs targeted searches for price and spend signals tied to the idea's competitors (price complaints, "I pay $X", switching because of cost, quote requests), and classifies each signal as direct WTP, indirect WTP or frustration only. Frustration alone is never counted as WTP.
+Version 1 validator, **WTP mining**: gathers existing wtp claims and runs targeted searches for price and spend signals tied to the idea's competitors (price complaints, "I pay $X", switching because of cost, quote requests). Each signal is placed on an evidence ladder, strongest first:
+
+1. **Direct**: "I'd pay", or a stated price.
+2. **Spend proof**: someone already pays for a workaround (subscription, freelancer, paid tool).
+3. **Market proof**: paid competitors with real users and published pricing (competitor pricing pages, Chrome Web Store listings; read through the `Source` interface like any other source).
+4. **Cost of the problem**: hours lost or revenue at stake.
+5. **Frustration only**: counts for nothing.
+
+**Payment status is a badge, not a gate.** Each idea gets one of: `proven` (tier 1 or 2), `likely` (tier 3 or 4), `unproven` (nothing found). `unproven` means "not checked or not found", never "people won't pay". Public forums rarely state prices, so most ideas will start `unproven`.
+
+**Buyer type** (individual, professional, business) is extracted as a claim attribute and stored on the idea. It is a label for filtering and sorting only and never changes a score. Consumer ideas are first-class.
+
+For every `unproven` idea with strong demand, the brief suggests the cheapest test to get real payment evidence (interview kit, or a landing page with a fake "buy" button).
 
 ### 6.5 Review panel
 | Agent | Job |
@@ -116,7 +128,13 @@ Version 1 validator, **WTP mining**: gathers existing wtp claims, runs targeted 
 Rules: all arguments cite claim IDs (invariant 2). Scorer is blind to the idea's current rank and runs 3 times with different seeds; the median is used. If the spread on a criterion exceeds a configured threshold the idea is marked unstable. Models per role are set in config. The panel runs only on ideas passing a cheap demand pre-filter.
 
 ### 6.6 Score
-Plain code. The lens supplies weights (default: severity 20, repeated demand 20, WTP 20, extension suitability 15, market 10, competition 10, MVP feasibility 5). Hard caps: WTP is capped unless at least one direct WTP claim exists; fewer than 3 independent discussions forces the label Weak. Re-weighting re-ranks without LLM calls.
+Plain code. The lens supplies weights (default: severity 20, repeated demand 20, WTP 20, extension suitability 15, market 10, competition 10, MVP feasibility 5). Re-weighting re-ranks without LLM calls.
+
+Rules:
+- **No WTP penalty.** If payment status is `unproven`, the WTP criterion is left out and the remaining weights are rescaled to sum to 100. A missing signal is neutral, never zero. WTP can only raise a score, by the ladder tier reached.
+- **No WTP filter.** No cap, label or filter depends on WTP. Payment status shows as a badge and a filter option in outputs.
+- **Demand evidence floor stays.** Fewer than 3 independent discussions forces the label Weak, because that is about demand, not payment.
+- Buyer type never enters the score.
 
 ### 6.7 Error handling and budgets
 A failed LLM call or schema mismatch marks the work item `failed` with a reason and the run continues. `resume` re-runs only failed and missing work. Token and MCP-call budgets stop a run cleanly with a partial, usable database.
@@ -176,7 +194,7 @@ Each step is usable on its own.
 - Extraction quality depends on prompts. Mitigation: golden test and a small hand-labelled set.
 - Embedding clustering may merge or split ideas wrongly. Mitigation: manual merge and split in the dashboard, stored as overrides.
 - LLM cost on large runs. Mitigation: budgets, pre-filter, input-hash caching.
-- WTP evidence may stay sparse on public forums; the app reports this honestly instead of inflating scores.
+- WTP evidence may stay sparse on public forums. Mitigation: ladder with market proof from outside Reddit, `unproven` is neutral and never filters or penalizes, and the brief suggests a cheap test.
 
 ## 12. Open items for the implementation plan
 
