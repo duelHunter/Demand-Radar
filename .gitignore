@@ -1,3 +1,9 @@
 # Generated report PDFs
 reddit-chrome-extension-opportunities.pdf
 reddit-chrome-extension-opportunities_dark.pdf
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+*.db

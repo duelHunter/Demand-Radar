@@ -1,0 +1,111 @@
+"""Typed configuration loaded from TOML. Unknown keys are errors, so typos surface early."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ModelsConfig:
+    """Model per role. Only LLM stages need one."""
+
+    collect: str = "claude-sonnet-5-5"
+    extract: str = "claude-haiku-5-5"
+    cluster_naming: str = "claude-haiku-5-5"
+    validate: str = "claude-sonnet-5-5"
+    advocate: str = "claude-sonnet-5-5"
+    skeptic: str = "claude-sonnet-5-5"
+    scorer: str = "claude-sonnet-5-5"
+
+
+@dataclass(frozen=True)
+class BudgetConfig:
+    """Hard caps per run. None means unlimited."""
+
+    max_mcp_calls: int | None = 300
+    max_input_tokens: int | None = 2_000_000
+    max_output_tokens: int | None = 400_000
+
+
+@dataclass(frozen=True)
+class CacheConfig:
+    """TTLs in seconds. Placeholder values, to be tuned (open item in the spec)."""
+
+    search_ttl: int = 86_400            # about 1 day
+    thread_ttl: int = 21 * 86_400       # closed threads and comments: weeks
+
+
+@dataclass(frozen=True)
+class McpConfig:
+    """How to reach a source's MCP server: either a command or a URL.
+
+    Left empty until the user's own Reddit MCP is connected.
+    """
+
+    command: str | None = None
+    args: tuple[str, ...] = ()
+    url: str | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    db_path: str = "demandradar.db"
+    lens: str = "chrome_extension"
+    models: ModelsConfig = field(default_factory=ModelsConfig)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
+    cache: CacheConfig = field(default_factory=CacheConfig)
+    mcp: dict[str, McpConfig] = field(default_factory=dict)  # keyed by source name
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    def hash(self) -> str:
+        """Stable hash of the whole config, stored on each run."""
+        canonical = json.dumps(self.to_dict(), sort_keys=True, default=list)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _build(cls: type, data: dict[str, Any], where: str):
+    known = {f.name for f in dataclasses.fields(cls)}
+    unknown = set(data) - known
+    if unknown:
+        raise ConfigError(f"unknown key(s) in [{where}]: {', '.join(sorted(unknown))}")
+    return cls(**data)
+
+
+def from_dict(data: dict[str, Any]) -> Config:
+    data = dict(data)
+    kwargs: dict[str, Any] = {}
+    for section, cls in (("models", ModelsConfig), ("budget", BudgetConfig), ("cache", CacheConfig)):
+        if section in data:
+            kwargs[section] = _build(cls, data.pop(section), section)
+    if "mcp" in data:
+        mcp: dict[str, McpConfig] = {}
+        for name, raw in data.pop("mcp").items():
+            raw = dict(raw)
+            if "args" in raw:
+                raw["args"] = tuple(raw["args"])
+            cfg = _build(McpConfig, raw, f"mcp.{name}")
+            if cfg.command and cfg.url:
+                raise ConfigError(f"[mcp.{name}] set either command or url, not both")
+            mcp[name] = cfg
+        kwargs["mcp"] = mcp
+    return _build(Config, {**data, **kwargs}, "top level")
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    """Load a TOML config file, or return defaults when no path is given."""
+    if path is None:
+        return Config()
+    with open(path, "rb") as fh:
+        return from_dict(tomllib.load(fh))
