@@ -55,6 +55,9 @@ class McpConfig:
     command: str | None = None
     args: tuple[str, ...] = ()
     url: str | None = None
+    # Names of environment variables forwarded to the server process (e.g. an API key).
+    # Secrets stay in the environment and never in this file.
+    env_passthrough: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,8 +96,9 @@ def from_dict(data: dict[str, Any]) -> Config:
         mcp: dict[str, McpConfig] = {}
         for name, raw in data.pop("mcp").items():
             raw = dict(raw)
-            if "args" in raw:
-                raw["args"] = tuple(raw["args"])
+            for key in ("args", "env_passthrough"):
+                if key in raw:
+                    raw[key] = tuple(raw[key])
             cfg = _build(McpConfig, raw, f"mcp.{name}")
             if cfg.command and cfg.url:
                 raise ConfigError(f"[mcp.{name}] set either command or url, not both")

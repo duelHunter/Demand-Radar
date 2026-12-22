@@ -82,3 +82,9 @@ def test_unlimited_budget_never_raises():
 def test_budget_from_config():
     b = Budget.from_config(BudgetConfig(max_mcp_calls=1, max_input_tokens=None, max_output_tokens=3))
     assert (b.max_mcp_calls, b.max_input_tokens, b.max_output_tokens) == (1, None, 3)
+
+
+def test_env_passthrough_in_config():
+    cfg = from_dict({"mcp": {"r": {"command": "npx", "args": ["-y", "x"], "env_passthrough": ["KEY"]}}})
+    assert cfg.mcp["r"].env_passthrough == ("KEY",)
+    assert cfg.hash()
