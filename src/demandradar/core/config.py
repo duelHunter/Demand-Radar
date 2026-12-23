@@ -21,7 +21,7 @@ class ModelsConfig:
 
     collect: str = "claude-sonnet-5-5"
     extract: str = "claude-haiku-5-5"
-    cluster_naming: str = "claude-haiku-5-5"
+    cluster: str = "claude-sonnet-5-5"
     validate: str = "claude-sonnet-5-5"
     advocate: str = "claude-sonnet-5-5"
     skeptic: str = "claude-sonnet-5-5"
@@ -64,6 +64,7 @@ class McpConfig:
 class Config:
     db_path: str = "demandradar.db"
     lens: str = "chrome_extension"
+    lenses_dir: str = "lenses"   # holds <lens>/prompts/*.md
     models: ModelsConfig = field(default_factory=ModelsConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     cache: CacheConfig = field(default_factory=CacheConfig)

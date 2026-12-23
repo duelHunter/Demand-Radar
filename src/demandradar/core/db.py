@@ -83,3 +83,12 @@ def get_or_create_salt(conn: sqlite3.Connection) -> str:
     conn.execute("INSERT INTO meta (key, value) VALUES ('author_salt', ?)", (salt,))
     conn.commit()
     return salt
+
+
+def start_run(conn: sqlite3.Connection, lens: str, config_hash: str) -> int:
+    """Record a pipeline execution and return its id."""
+    cur = conn.execute(
+        "INSERT INTO runs (lens, started_at, config_hash) VALUES (?, ?, ?)", (lens, utcnow(), config_hash)
+    )
+    conn.commit()
+    return cur.lastrowid
