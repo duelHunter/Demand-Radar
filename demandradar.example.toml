@@ -1,0 +1,26 @@
+# Copy to demandradar.toml (ignored by git) and adjust. Everything here is optional except
+# [mcp.reddit], which `demandradar run` needs to collect discussions.
+
+db_path = "demandradar.db"
+lens = "chrome_extension"
+output_dir = "reports"
+
+[llm]
+# Only needed when `claude` is not on PATH. This finds the copy inside the VS Code extension.
+claude_binary = "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude.exe"
+
+[mcp.reddit]
+# Needs Node.js. The API key is read from the environment and never stored here:
+#   $env:REDDITAPIS_KEY = "..."
+command = "npx"
+args = ["-y", "redditapis-mcp@latest"]
+env_passthrough = ["REDDITAPIS_KEY"]
+
+[budget]                    # hard caps per run
+max_mcp_calls = 100         # source calls can cost money; cached ones are free
+max_input_tokens = 2_000_000
+max_output_tokens = 400_000
+
+[collect]
+max_rounds = 8
+max_threads = 60

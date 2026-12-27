@@ -85,6 +85,18 @@ def get_or_create_salt(conn: sqlite3.Connection) -> str:
     return salt
 
 
+def mark_work(conn: sqlite3.Connection, run_id: int, stage: str, key: str, status: str,
+              reason: str | None = None) -> None:
+    """Record the outcome of one unit of work, so `resume` can redo only failed and missing work."""
+    conn.execute(
+        "INSERT INTO work_items (run_id, stage, key, status, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (run_id, stage, key) DO UPDATE SET status = excluded.status,"
+        " reason = excluded.reason, updated_at = excluded.updated_at",
+        (run_id, stage, key, status, reason, utcnow()),
+    )
+    conn.commit()
+
+
 def start_run(conn: sqlite3.Connection, lens: str, config_hash: str) -> int:
     """Record a pipeline execution and return its id."""
     cur = conn.execute(

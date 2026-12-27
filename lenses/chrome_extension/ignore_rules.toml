@@ -1,0 +1,23 @@
+# Posts and comments matching these are kept only as competitor evidence, never as demand.
+# Case-insensitive regular expressions. Keep them narrow: a missed advert is usually caught later
+# by the extractor's speaker role, but a real user flagged here is lost.
+
+vendor_title = [
+  '''^\W*(i|we)(['’]ve| have)?( just)? (built|made|created|developed|launched|released|shipped)\b.{0,80}\b(extension|app|tool|plugin|add-?on|saas|software|platform)\b''',
+  '''^\W*(introducing|show (hn|reddit)|launching)\b''',
+  '''\[(self[- ]?promo(tion)?|promo|ad|launch)\]''',
+]
+
+vendor_text = [
+  '''\b(i am|i['’]?m|as) the (founder|co-?founder|developer|creator|maker|author) of (this|the|an?) (\w+ ){0,3}(extension|app|tool|plugin|add-?on|saas|software|platform)\b''',
+  '''\buse (my )?(promo|coupon|discount) code\b''',
+  '''\b(full )?disclosure:? (i|we) (built|made|created|work (for|at|on)|own)\b''',
+]
+
+bot_text = [
+  '''\bi am a bot\b''',
+  '''\bthis action was performed automatically\b''',
+]
+
+# Compared as salted hashes; usernames are never stored.
+bot_authors = ["AutoModerator", "RemindMeBot", "sneakpeekbot"]

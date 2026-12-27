@@ -1,0 +1,19 @@
+# Starting points for the collect stage. The model may go beyond these communities.
+
+communities = [
+  "chrome", "chrome_extensions", "productivity", "ADHD", "Notion", "ObsidianMD", "ChatGPT", "ClaudeAI",
+  "webdev", "freelance", "smallbusiness", "Entrepreneur", "software", "automation",
+  "devops", "netsec", "sysadmin", "networking", "MachineLearning", "LocalLLaMA", "dataengineering",
+  "QualityAssurance", "cybersecurity", "webscraping", "Intune", "Compliance", "grc",
+]
+
+query_styles = [
+  "is there any tool to ...",
+  "is there an extension that ...",
+  "alternative to ...",
+  "wish there was ...",
+  "how do you deal with ...",
+  "still doing this manually",
+  "too expensive for what it does",
+  "I pay for ... but",
+]

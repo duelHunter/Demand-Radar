@@ -1,0 +1,27 @@
+# How ideas are scored. Editing this file re-ranks without any LLM calls (`demandradar rerank`).
+# Weights are relative; they are rescaled over the criteria that have a value.
+
+[weights]
+severity = 20
+repeated_demand = 20
+willingness_to_pay = 20
+extension_suitability = 15
+market = 10
+competition = 10          # high value = little competition
+mvp_feasibility = 5       # low on purpose: complexity is not penalised
+
+# Computed: value (0-100) reached at each number of independent discussions.
+[demand]
+points = [[1, 20], [2, 40], [3, 60], [5, 80], [8, 100]]
+
+# Computed: value (0-100) of the strongest payment evidence found.
+[payment]
+wtp_direct = 100
+wtp_spend = 85
+wtp_market = 60
+wtp_cost = 45
+
+# Independent discussions needed for each label; below `moderate_from` is Weak.
+[validation]
+moderate_from = 3
+strong_from = 6

@@ -9,7 +9,7 @@ Working name: `demand-radar` (alternative: `reddit-extension-scout`)
 Upgrade the manual Reddit research process (see `reddit-chrome-extension-opportunities.md`) into a repeatable, evidence-first research application. It finds product opportunities from public discussions, validates them, reviews them adversarially, and renders reports. Chrome extensions are the first product lens. More sources and lenses must be addable without changing the core.
 
 ### Goals
-- Standalone Python app that calls the Claude API (no dependency on a Claude Code session).
+- Standalone Python app. The LLM is the local `claude -p` (headless Claude Code), so no API key is needed; a direct Claude API backend can be added behind the same interface.
 - Every source is an MCP server accessed through one `Source` interface. Reddit (the user's own MCP) is first.
 - A cache layer under the source interface so repeated calls are free and runs can resume.
 - A SQLite evidence database that is the single store between stages.
@@ -29,7 +29,7 @@ Upgrade the manual Reddit research process (see `reddit-chrome-extension-opportu
 
 | Decision | Choice |
 |---|---|
-| Runtime | Standalone app calling the Claude API |
+| Runtime | Standalone app calling Claude through headless Claude Code |
 | Language | Python |
 | Source access | MCP client for every source |
 | Domain scope | Pluggable lens; Chrome extension lens first |
@@ -49,7 +49,7 @@ Sources (MCP servers) -> Source interface -> Cache -> 1 Collect (agent loop)
 Lens config (rubric, filters, prompts) plugs into stages 2 to 6.
 ```
 
-Determinism boundary: LLM calls occur only in collect, extract, validate (WTP) and review. Cluster inputs, score maths, caps and rendering are plain code over stored data, so re-ranking costs nothing.
+Determinism boundary: LLM calls occur only in collect, extract, cluster, validate (WTP) and review. Score maths, caps and rendering are plain code over stored data, so re-ranking costs nothing.
 
 Plugin points: sources, validators, renderers, lenses. Each is registered by name.
 
@@ -74,9 +74,9 @@ Plugin points: sources, validators, renderers, lenses. Each is registered by nam
 Schema changes are numbered SQL migration files applied at startup.
 
 ### Enforced invariants
-1. **Quote check.** A claim is stored only if its `quote` occurs verbatim in the stored body of the item or comment it cites. Failing claims are dropped and logged.
+1. **Quote check.** A claim is stored only if its `quote` occurs verbatim in the stored title or body of the item, or in the comment, it cites. A quote may not span title and body. Failing claims are dropped and logged.
 2. **Citation check.** Review agents and score rationales may cite only claim IDs that exist and belong to that idea. A bad citation triggers one redo, then the output is rejected.
-3. **Independence is computed, never typed.** The count of independent discussions is a query over distinct threads, distinct author hashes and distinct sources.
+3. **Independence is computed, never typed.** The count of independent discussions is a query over distinct threads, distinct author hashes and distinct sources. Vendors, bots and competitor prices (`wtp_market`) never count.
 4. **Privacy.** Authors are stored as salted hashes. Renderers show role labels or hashes, never raw usernames.
 
 ## 5. Cache
@@ -93,13 +93,13 @@ Located below the `Source` interface. Key is a hash of source, tool name and par
 ## 6. Pipeline stages
 
 ### 6.1 Collect
-A bounded agent (hard caps on MCP calls and tokens per run) takes the lens's seed communities and query styles ("is there any tool to...", "alternative to...", "wish there was..."), proposes queries, runs them through the `Source` layer and picks threads to read. It sees the yield of new items per query and stops when queries stop paying off. Items and comments go to the DB. Self-promotion and bot posts are flagged at ingest by lens ignore rules and kept only as competitor evidence.
+A bounded agent (hard caps on MCP calls and tokens per run) takes the lens's seed communities and query styles ("is there any tool to...", "alternative to...", "wish there was..."), proposes queries, runs them through the `Source` layer and picks threads to read. It sees the yield of new items per query and stops when queries stop paying off. Items and comments go to the DB. Self-promotion and bot posts and comments are flagged at ingest by lens ignore rules and kept only as competitor evidence; the extractor's speaker role catches vendors the rules miss. The model only proposes: code runs the searches, checks every choice and enforces the limits.
 
 ### 6.2 Extract
 Per item, an LLM call returns schema-validated claims (kind, speaker role, verbatim quote). The quote check drops unsupported claims. Calls are batched and cached by (item hash, extractor version).
 
 ### 6.3 Cluster
-Embed claims, group them into candidate ideas, and have an LLM name and describe each cluster. Grouping is deterministic given the embeddings. A cluster needs at least one demand claim to become an idea. The independence count is computed here. Manual merge and split overrides are stored and re-applied on later runs.
+The LLM assigns claims to ideas in batches (no embeddings are available). Demand claims go first and may create ideas; competitor, market-price and counter-evidence claims may only join one. An assigned claim is never re-clustered, so results and manual merges stay stable. Manual split is not built yet.
 
 ### 6.4 Validate
 Plugin interface: `validate(idea, db) -> result`, registered by name.
@@ -131,10 +131,11 @@ Rules: all arguments cite claim IDs (invariant 2). Scorer is blind to the idea's
 Plain code. The lens supplies weights (default: severity 20, repeated demand 20, WTP 20, extension suitability 15, market 10, competition 10, MVP feasibility 5). Re-weighting re-ranks without LLM calls.
 
 Rules:
-- **No WTP penalty.** If payment status is `unproven`, the WTP criterion is left out and the remaining weights are rescaled to sum to 100. A missing signal is neutral, never zero. WTP can only raise a score, by the ladder tier reached.
+- **No WTP penalty.** If payment status is `unproven`, the WTP criterion is left out and the remaining weights are rescaled to sum to 100. A missing signal is neutral, never zero. WTP can only raise a score, by the ladder tier reached: the score is computed with and without it and the higher one is kept.
 - **No WTP filter.** No cap, label or filter depends on WTP. Payment status shows as a badge and a filter option in outputs.
 - **Demand evidence floor stays.** Fewer than 3 independent discussions forces the label Weak, because that is about demand, not payment.
 - Buyer type never enters the score.
+- **Computed and judged criteria.** Repeated demand and WTP are computed from evidence. The other criteria come from the review panel; until they are judged they are left out in the same way and the score is marked provisional.
 
 ### 6.7 Error handling and budgets
 A failed LLM call or schema mismatch marks the work item `failed` with a reason and the run continues. `resume` re-runs only failed and missing work. Token and MCP-call budgets stop a run cleanly with a partial, usable database.
@@ -156,7 +157,7 @@ Renderers print role or hashed author labels only, and flag vendor-authored and 
 ```
 demand-radar/
   pyproject.toml
-  lenses/chrome_extension/   rubric.yaml, prompts/, ignore_rules.yaml
+  lenses/chrome_extension/   rubric.toml, ignore_rules.toml, seeds.toml, prompts/
   src/demandradar/
     core/        db.py, migrations/, models.py, config.py, budget.py
     sources/     base.py, mcp_client.py, cache.py, reddit.py
@@ -173,7 +174,7 @@ demand-radar/
 
 - Unit tests: quote check, citation check, score maths, caps, independence queries, cache hit, miss and expiry.
 - Fakes: a recorded `FakeSource` and a `FakeLLM` returning fixed JSON, so the full pipeline runs offline in seconds.
-- Golden test: replay the 14-idea evidence of the current report through extract to score; the ranking must be stable and every quote must verify.
+- Golden test: replay saved discussions from a real run through extract to score; the ranking must be stable and every quote must verify. (The original report holds summaries and links, not full threads, so it cannot be replayed.)
 - Contract tests: every `Source` and validator plugin passes the same interface test.
 - Live smoke test against the user's Reddit MCP: optional, never run by default.
 
@@ -183,7 +184,7 @@ Each step is usable on its own.
 1. Core: DB, migrations, models, config, budget.
 2. Source layer: MCP client, cache, Reddit source.
 3. Extract with quote check, then cluster.
-4. Scoring and the plain report renderer (first end-to-end run).
+4. Collect, ignore rules, scoring, the plain report renderer and the CLI (first end-to-end run).
 5. WTP validator.
 6. Review panel.
 7. Dashboard, briefs, PDF themes.
@@ -192,12 +193,10 @@ Each step is usable on its own.
 ## 11. Risks
 
 - Extraction quality depends on prompts. Mitigation: golden test and a small hand-labelled set.
-- Embedding clustering may merge or split ideas wrongly. Mitigation: manual merge and split in the dashboard, stored as overrides.
+- Clustering may merge or split ideas wrongly. Mitigation: manual merge and split in the dashboard, stored as overrides.
 - LLM cost on large runs. Mitigation: budgets, pre-filter, input-hash caching.
 - WTP evidence may stay sparse on public forums. Mitigation: ladder with market proof from outside Reddit, `unproven` is neutral and never filters or penalizes, and the brief suggests a cheap test.
 
 ## 12. Open items for the implementation plan
 
-- Embedding model choice and the clustering threshold.
 - Exact TTL values.
-- How the user's MCP server is configured (command or URL) in `config`.

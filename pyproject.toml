@@ -9,6 +9,9 @@ description = "Evidence-first research pipeline that finds and validates product
 requires-python = ">=3.11"
 dependencies = ["mcp>=2,<3"]
 
+[project.scripts]
+demandradar = "demandradar.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 

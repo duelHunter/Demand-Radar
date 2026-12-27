@@ -16,14 +16,15 @@ class ClaimKind(StrEnum):
     COUNTER_EVIDENCE = "counter_evidence"
 
 
-# Claims that show someone wants the thing. Used for independence counting.
+# Claims that show someone wants the thing. Used for independence counting, and the only kinds
+# that may create an idea. WTP_MARKET is left out: a competitor's price shows that a paid
+# market exists, not that one more person wants the product.
 DEMAND_KINDS: frozenset[ClaimKind] = frozenset(
     {
         ClaimKind.EXPLICIT_DEMAND,
         ClaimKind.IMPLICIT_DEMAND,
         ClaimKind.WTP_DIRECT,
         ClaimKind.WTP_SPEND,
-        ClaimKind.WTP_MARKET,
         ClaimKind.WTP_COST,
     }
 )

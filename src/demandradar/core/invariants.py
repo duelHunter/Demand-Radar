@@ -47,15 +47,16 @@ def quote_in_text(quote: str, text: str) -> bool:
     return bool(q) and q in _normalize(text)
 
 
-def source_text(conn: sqlite3.Connection, item_id: int, comment_id: int | None) -> str | None:
-    """Body of the cited comment (which must belong to the item) or of the item itself."""
+def source_texts(conn: sqlite3.Connection, item_id: int, comment_id: int | None) -> tuple[str, ...]:
+    """The texts a quote may come from: the cited comment (which must belong to the item), or
+    the item's title and body. They stay separate so a quote can never span both."""
     if comment_id is None:
-        row = conn.execute("SELECT body FROM items WHERE id = ?", (item_id,)).fetchone()
+        row = conn.execute("SELECT title, body FROM items WHERE id = ?", (item_id,)).fetchone()
     else:
         row = conn.execute(
             "SELECT body FROM comments WHERE id = ? AND item_id = ?", (comment_id, item_id)
         ).fetchone()
-    return None if row is None else row["body"]
+    return () if row is None else tuple(t for t in row if t)
 
 
 def add_claim(
@@ -70,8 +71,7 @@ def add_claim(
     buyer_type: str | None = None,
 ) -> int | None:
     """Store a claim only if its quote verifies. Returns the claim id, or None if dropped."""
-    text = source_text(conn, item_id, comment_id)
-    if text is None or not quote_in_text(quote, text):
+    if not any(quote_in_text(quote, text) for text in source_texts(conn, item_id, comment_id)):
         log.warning(
             "dropped claim: quote not found in source (item=%s comment=%s quote=%r)",
             item_id, comment_id, quote[:80],
@@ -136,24 +136,22 @@ class Independence:
 def independence(conn: sqlite3.Connection, idea_id: int) -> Independence:
     """Independence of an idea's supporting demand evidence.
 
-    Counts only claims with stance 'supports' and a demand kind, and skips items
-    flagged vendor or bot. Claims whose author is unknown add no authors.
+    Counts only claims with stance 'supports' and a demand kind, and skips anything
+    promotional (vendors and bots). Claims whose author is unknown add no authors.
     """
     kinds = sorted(str(k) for k in DEMAND_KINDS)
     marks = ",".join("?" * len(kinds))
     row = conn.execute(
         f"""
-        SELECT COUNT(DISTINCT i.id)                              AS threads,
-               COUNT(DISTINCT COALESCE(cm.author_hash, i.author_hash)) AS authors,
-               COUNT(DISTINCT i.source)                          AS sources
+        SELECT COUNT(DISTINCT e.item_id)     AS threads,
+               COUNT(DISTINCT e.author_hash) AS authors,
+               COUNT(DISTINCT e.source)      AS sources
         FROM idea_claims ic
-        JOIN claims c        ON c.id = ic.claim_id
-        JOIN items i         ON i.id = c.item_id
-        LEFT JOIN comments cm ON cm.id = c.comment_id
+        JOIN claim_evidence e ON e.claim_id = ic.claim_id
         WHERE ic.idea_id = ?
           AND ic.stance = ?
-          AND c.kind IN ({marks})
-          AND i.flag IS NULL
+          AND e.kind IN ({marks})
+          AND e.promotional = 0
         """,
         (idea_id, str(Stance.SUPPORTS), *kinds),
     ).fetchone()

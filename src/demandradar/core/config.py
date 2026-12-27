@@ -46,6 +46,28 @@ class CacheConfig:
 
 
 @dataclass(frozen=True)
+class CollectConfig:
+    """Bounds on the collect loop, on top of the run budget."""
+
+    max_rounds: int = 8
+    queries_per_round: int = 6
+    reads_per_round: int = 8
+    max_threads: int = 60               # threads read per run
+    search_limit: int = 25              # results per search
+    min_new_per_round: int = 3          # fewer new threads than this is a poor round
+    max_poor_rounds: int = 2            # stop searching after this many poor rounds in a row
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """Where the `claude` program is. Empty means look on PATH. `~` and wildcards work; the
+    newest match wins, so a path inside a versioned folder survives updates."""
+
+    claude_binary: str | None = None
+    timeout: float = 300.0
+
+
+@dataclass(frozen=True)
 class McpConfig:
     """How to reach a source's MCP server: either a command or a URL.
 
@@ -64,10 +86,13 @@ class McpConfig:
 class Config:
     db_path: str = "demandradar.db"
     lens: str = "chrome_extension"
-    lenses_dir: str = "lenses"   # holds <lens>/prompts/*.md
+    lenses_dir: str = "lenses"   # holds <lens>/*.toml and <lens>/prompts/*.md
+    output_dir: str = "reports"
     models: ModelsConfig = field(default_factory=ModelsConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     cache: CacheConfig = field(default_factory=CacheConfig)
+    collect: CollectConfig = field(default_factory=CollectConfig)
+    llm: LLMConfig = field(default_factory=LLMConfig)
     mcp: dict[str, McpConfig] = field(default_factory=dict)  # keyed by source name
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,7 +115,8 @@ def _build(cls: type, data: dict[str, Any], where: str):
 def from_dict(data: dict[str, Any]) -> Config:
     data = dict(data)
     kwargs: dict[str, Any] = {}
-    for section, cls in (("models", ModelsConfig), ("budget", BudgetConfig), ("cache", CacheConfig)):
+    for section, cls in (("models", ModelsConfig), ("budget", BudgetConfig), ("cache", CacheConfig),
+                         ("collect", CollectConfig), ("llm", LLMConfig)):
         if section in data:
             kwargs[section] = _build(cls, data.pop(section), section)
     if "mcp" in data:

@@ -15,9 +15,9 @@ import sqlite3
 from dataclasses import dataclass
 
 from ..core.budget import BudgetExceeded
-from ..core.db import utcnow
+from ..core.db import mark_work
 from ..core.invariants import add_claim
-from ..core.models import BuyerType, ClaimKind, ItemFlag
+from ..core.models import BuyerType, ClaimKind
 from ..llm.client import LLM, LLMError
 
 log = logging.getLogger(__name__)
@@ -67,15 +67,15 @@ def build_item_prompt(conn: sqlite3.Connection, item_id: int) -> str | None:
     if item is None:
         return None
     comments = conn.execute(
-        "SELECT id, parent_id, score, body FROM comments WHERE item_id = ?"
+        "SELECT id, parent_id, score, body FROM comments WHERE item_id = ? AND flag IS NOT 'bot'"
         " ORDER BY score IS NULL, score DESC, id",
         (item_id,),
     ).fetchall()
-    body = (item["body"] or "").strip()
-    if not body and not comments:
+    title, body = (item["title"] or "").strip(), (item["body"] or "").strip()
+    if not title and not body and not comments:
         return None
     where = item["source"] + (f" / {item['community']}" if item["community"] else "")
-    parts = [f"Source: {where}", f"Title: {item['title'] or ''}", "", "[post]", body[:MAX_POST_CHARS]]
+    parts = [f"Source: {where}", "", "[title]", title, "", "[post]", body[:MAX_POST_CHARS]]
     used = sum(len(p) for p in parts)
     for c in comments:
         meta = f" (reply to c{c['parent_id']})" if c["parent_id"] else ""
@@ -94,24 +94,22 @@ def _validate(data: object) -> list[dict]:
     return data["claims"]
 
 
-def _mark(conn: sqlite3.Connection, run_id: int, key: str, status: str, reason: str | None) -> None:
-    conn.execute(
-        "INSERT INTO work_items (run_id, stage, key, status, reason, updated_at) VALUES (?, 'extract', ?, ?, ?, ?)"
-        " ON CONFLICT (run_id, stage, key) DO UPDATE SET status = excluded.status,"
-        " reason = excluded.reason, updated_at = excluded.updated_at",
-        (run_id, key, status, reason, utcnow()),
-    )
-    conn.commit()
-
-
 def _already_done(conn: sqlite3.Connection, key: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM work_items WHERE stage = 'extract' AND key = ? AND status = 'done'", (key,)
     ).fetchone() is not None
 
 
-def _store_claims(conn: sqlite3.Connection, item_id: int, raw_claims: list, version: str,
-                  flag: str | None) -> tuple[int, int]:
+def _is_promotional(conn: sqlite3.Connection, item_id: int, comment_id: int | None, role: object) -> bool:
+    if role == "vendor":
+        return True
+    row = conn.execute(
+        "SELECT i.flag IS NOT NULL OR c.flag IS NOT NULL AS promo FROM items i"
+        " LEFT JOIN comments c ON c.id = ? WHERE i.id = ?", (comment_id, item_id)).fetchone()
+    return bool(row["promo"])
+
+
+def _store_claims(conn: sqlite3.Connection, item_id: int, raw_claims: list, version: str) -> tuple[int, int]:
     kept = dropped = 0
     valid_kinds = {str(k) for k in ClaimKind}
     for raw in raw_claims[:MAX_CLAIMS_PER_ITEM]:
@@ -122,16 +120,17 @@ def _store_claims(conn: sqlite3.Connection, item_id: int, raw_claims: list, vers
         if kind not in valid_kinds or not isinstance(quote, str) or not isinstance(source, str):
             dropped += 1
             continue
-        if flag is not None and kind != ClaimKind.COMPETITOR_MENTION:
-            dropped += 1                      # vendor/bot posts only count as competitor evidence
-            continue
         source = source.strip().strip("[]")
-        if source == "post":
+        if source in ("post", "title"):
             comment_id = None
         elif source.startswith("c") and source[1:].isdigit():
             comment_id = int(source[1:])
         else:
             dropped += 1
+            continue
+        if kind != ClaimKind.COMPETITOR_MENTION and _is_promotional(
+                conn, item_id, comment_id, raw.get("speaker_role")):
+            dropped += 1                      # sellers and bots only count as competitor evidence
             continue
         exists = conn.execute(
             "SELECT 1 FROM claims WHERE item_id = ? AND comment_id IS ? AND quote = ?",
@@ -186,12 +185,11 @@ def extract_items(
             break
         except (LLMError, ValueError) as exc:
             log.warning("extract failed for item %s: %s", item_id, exc)
-            _mark(conn, run_id, key, "failed", str(exc)[:500])
+            mark_work(conn, run_id, "extract", key, "failed", str(exc)[:500])
             report.items_failed += 1
             continue
-        flag = conn.execute("SELECT flag FROM items WHERE id = ?", (item_id,)).fetchone()["flag"]
-        kept, dropped = _store_claims(conn, item_id, raw_claims, version, flag)
-        _mark(conn, run_id, key, "done", f"kept={kept} dropped={dropped}")
+        kept, dropped = _store_claims(conn, item_id, raw_claims, version)
+        mark_work(conn, run_id, "extract", key, "done", f"kept={kept} dropped={dropped}")
         report.items_done += 1
         report.claims_kept += kept
         report.claims_dropped += dropped

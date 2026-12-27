@@ -12,8 +12,10 @@ never touch either themselves.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sqlite3
@@ -49,6 +51,16 @@ def prompt_hash(model: str, system: str, prompt: str, schema: dict[str, Any]) ->
 
 
 # --- Claude Code backend ---
+
+
+def find_claude(configured: str | None) -> str | None:
+    """Resolve the configured program path (`~` and wildcards allowed), or None to use PATH."""
+    if not configured:
+        return None
+    matches = [p for p in glob.glob(os.path.expanduser(configured)) if os.path.isfile(p)]
+    if not matches:
+        raise LLMError(f"[llm] claude_binary matches no file: {configured}")
+    return max(matches, key=os.path.getmtime)
 
 
 class ClaudeCodeLLM:

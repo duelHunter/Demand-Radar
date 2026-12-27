@@ -2,7 +2,7 @@
 
 Done by the LLM in batches (no embeddings are available), in two passes:
   1. demand claims, which may create new ideas;
-  2. competitor and counter-evidence claims, which may only join an existing idea.
+  2. competitor, market-price and counter-evidence claims, which may only join an existing idea.
 A claim already linked to an idea is never re-clustered, so results are stable across runs
 and manual merges stick. Everything that can be computed (stance, payment status, buyer
 type, independence) is computed in code from the stored claims, not by the model.
@@ -18,7 +18,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ..core.budget import BudgetExceeded
-from ..core.db import utcnow
+from ..core.db import mark_work
 from ..core.models import DEMAND_KINDS, ClaimKind, PaymentStatus, Stance
 from ..llm.client import LLM, LLMError
 
@@ -72,17 +72,22 @@ class ClusterReport:
 # --- computed idea attributes ---
 
 
-def payment_status_from_claims(conn: sqlite3.Connection, idea_id: int) -> PaymentStatus:
-    """proven: direct or spend evidence; likely: market or cost evidence; else unproven.
-    `unproven` means nothing found yet, never that people will not pay."""
-    kinds = {
+def supporting_kinds(conn: sqlite3.Connection, idea_id: int) -> set[str]:
+    """Kinds of the idea's supporting claims, leaving out anything said by vendors or bots."""
+    return {
         r["kind"]
         for r in conn.execute(
-            "SELECT DISTINCT c.kind FROM idea_claims ic JOIN claims c ON c.id = ic.claim_id"
-            " WHERE ic.idea_id = ? AND ic.stance = ?",
+            "SELECT DISTINCT e.kind FROM idea_claims ic JOIN claim_evidence e ON e.claim_id = ic.claim_id"
+            " WHERE ic.idea_id = ? AND ic.stance = ? AND e.promotional = 0",
             (idea_id, str(Stance.SUPPORTS)),
         )
     }
+
+
+def payment_status_from_claims(conn: sqlite3.Connection, idea_id: int) -> PaymentStatus:
+    """proven: direct or spend evidence; likely: market or cost evidence; else unproven.
+    `unproven` means nothing found yet, never that people will not pay."""
+    kinds = supporting_kinds(conn, idea_id)
     if kinds & {str(ClaimKind.WTP_DIRECT), str(ClaimKind.WTP_SPEND)}:
         return PaymentStatus.PROVEN
     if kinds & {str(ClaimKind.WTP_MARKET), str(ClaimKind.WTP_COST)}:
@@ -95,8 +100,8 @@ def buyer_type_from_claims(conn: sqlite3.Connection, idea_id: int) -> str | None
     counts = Counter(
         r["buyer_type"]
         for r in conn.execute(
-            "SELECT c.buyer_type FROM idea_claims ic JOIN claims c ON c.id = ic.claim_id"
-            " WHERE ic.idea_id = ? AND ic.stance = ? AND c.buyer_type IS NOT NULL",
+            "SELECT e.buyer_type FROM idea_claims ic JOIN claim_evidence e ON e.claim_id = ic.claim_id"
+            " WHERE ic.idea_id = ? AND ic.stance = ? AND e.buyer_type IS NOT NULL AND e.promotional = 0",
             (idea_id, str(Stance.SUPPORTS)),
         )
     )
@@ -144,22 +149,12 @@ def _batch_prompt(ideas: list[sqlite3.Row], claims: list[sqlite3.Row], allow_new
 def _unassigned(conn: sqlite3.Connection, kinds: list[str]) -> list[sqlite3.Row]:
     marks = ",".join("?" * len(kinds))
     return conn.execute(
-        f"SELECT c.id, c.kind, c.quote, i.title, i.community, i.source FROM claims c"
-        f" JOIN items i ON i.id = c.item_id"
-        f" WHERE c.kind IN ({marks}) AND c.id NOT IN (SELECT claim_id FROM idea_claims)"
-        f" ORDER BY c.id",
+        f"SELECT claim_id AS id, kind, quote, title, community, source FROM claim_evidence"
+        f" WHERE kind IN ({marks}) AND claim_id NOT IN (SELECT claim_id FROM idea_claims)"
+        f" AND (promotional = 0 OR kind = '{ClaimKind.COMPETITOR_MENTION}')"
+        f" ORDER BY claim_id",
         kinds,
     ).fetchall()
-
-
-def _mark_batch(conn: sqlite3.Connection, run_id: int, key: str, status: str, reason: str | None) -> None:
-    conn.execute(
-        "INSERT INTO work_items (run_id, stage, key, status, reason, updated_at) VALUES (?, 'cluster', ?, ?, ?, ?)"
-        " ON CONFLICT (run_id, stage, key) DO UPDATE SET status = excluded.status,"
-        " reason = excluded.reason, updated_at = excluded.updated_at",
-        (run_id, key, status, reason, utcnow()),
-    )
-    conn.commit()
 
 
 def _apply(conn: sqlite3.Connection, run_id: int, data: object, batch: list[sqlite3.Row],
@@ -235,13 +230,13 @@ def cluster_claims(
             except (LLMError, ValueError) as exc:
                 conn.rollback()
                 log.warning("cluster batch %s failed: %s", key, exc)
-                _mark_batch(conn, run_id, key, "failed", str(exc)[:500])
+                mark_work(conn, run_id, "cluster", key, "failed", str(exc)[:500])
                 report.batches_failed += 1
                 report.claims_unassigned += len(batch)
                 continue
             for idea_id in touched:
                 refresh_idea(conn, idea_id)
-            _mark_batch(conn, run_id, key, "done", None)
+            mark_work(conn, run_id, "cluster", key, "done", None)
     return report
 
 
