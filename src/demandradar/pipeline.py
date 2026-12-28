@@ -14,9 +14,10 @@ from .llm.client import LLM
 from .llm.prompts import prompt_version
 from .render.report import render_report
 from .sources.base import Source
-from .stages.cluster import cluster_claims
+from .stages.cluster import ClusterReport, cluster_claims
 from .stages.collect import collect
-from .stages.extract import extract_items
+from .stages.extract import ExtractReport, extract_items
+from .stages.validate import assess_ideas, gather_evidence
 
 REPORT_NAME = "demand-radar-report.md"
 
@@ -30,11 +31,12 @@ def write_report(conn: sqlite3.Connection, lens: Lens, output_dir: str | Path) -
 
 def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: Config, lens: Lens,
                run_id: int, say: Callable[[str], None] = print) -> bool:
-    """Collect (if a source is given), extract, cluster. Returns True if nothing was left undone.
+    """Collect, extract, cluster, validate. Without a source, only extract and cluster run.
+    Returns True if nothing was left undone.
 
     Each stage's outcome is stored as a `pipeline` work item, so `resume` and the report know
     what is missing even if the process was killed."""
-    stages = (["collect"] if source is not None else []) + ["extract", "cluster"]
+    stages = ["extract", "cluster"] if source is None else ["collect", "extract", "cluster", "validate"]
     for stage in stages:
         mark_work(conn, run_id, "pipeline", stage, "pending")
     results: list[bool] = []
@@ -52,18 +54,42 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
                             (run_id,)).fetchone()
         finish(loop["status"] == "done" and not c.failures)
 
-    say("Extracting quotes...")
-    prompt = lens.prompts["extract"]
-    e = extract_items(conn, llm, run_id=run_id, system_prompt=prompt, version=prompt_version(prompt),
-                      model=cfg.models.extract)
-    say(f"  {e.items_done} discussions processed, {e.items_skipped} unchanged, {e.items_failed} failed;"
-        f" {e.claims_kept} quotes kept, {e.claims_dropped} rejected."
-        + (" Stopped by the budget." if e.stopped_by_budget else ""))
-    finish(not (e.items_failed or e.stopped_by_budget))
+    def extract() -> ExtractReport:
+        say("Extracting quotes...")
+        prompt = lens.prompts["extract"]
+        e = extract_items(conn, llm, run_id=run_id, system_prompt=prompt, version=prompt_version(prompt),
+                          model=cfg.models.extract)
+        say(f"  {e.items_done} discussions processed, {e.items_skipped} unchanged, {e.items_failed} failed;"
+            f" {e.claims_kept} quotes kept, {e.claims_dropped} rejected."
+            + (" Stopped early." if e.stopped_by_budget else ""))
+        return e
 
-    say("Grouping into ideas...")
-    g = cluster_claims(conn, llm, run_id=run_id, system_prompt=lens.prompts["cluster"], model=cfg.models.cluster)
-    say(f"  {g.ideas_created} new ideas, {g.claims_assigned} quotes assigned, {g.batches_failed} batches failed."
-        + (" Stopped by the budget." if g.stopped_by_budget else ""))
+    def cluster() -> ClusterReport:
+        say("Grouping into ideas...")
+        g = cluster_claims(conn, llm, run_id=run_id, system_prompt=lens.prompts["cluster"], model=cfg.models.cluster)
+        say(f"  {g.ideas_created} new ideas, {g.claims_assigned} quotes assigned, {g.batches_failed} batches failed."
+            + (" Stopped early." if g.stopped_by_budget else ""))
+        return g
+
+    e = extract()
+    finish(not (e.items_failed or e.stopped_by_budget))
+    g = cluster()
     finish(not (g.batches_failed or g.stopped_by_budget))
+
+    if source is not None:
+        say("Looking for payment evidence...")
+        v = gather_evidence(conn, llm, source, run_id=run_id, lens=lens, model=cfg.models.validate,
+                            limits=cfg.validate)
+        say(f"  {v.gathered} ideas researched, {v.threads_read} discussions read, {v.failed} failed."
+            + (f" Stopped: {v.stopped_because}." if v.stopped_because else ""))
+        # With quotes or groups missing, the best ideas to check may not be known yet, so checking
+        # stays open for `resume`. Ideas already checked are not checked again.
+        ok = all(results[-2:]) and not (v.failed or v.stopped_because)
+        if v.threads_read or v.waiting:
+            # New discussions go through the same quote check and grouping as all other evidence.
+            e, g = extract(), cluster()
+            ok = ok and not (e.items_failed or e.stopped_by_budget or g.batches_failed or g.stopped_by_budget)
+            if not (e.stopped_by_budget or g.stopped_by_budget):
+                assess_ideas(conn, run_id=run_id, model=cfg.models.validate)
+        finish(ok)
     return all(results)

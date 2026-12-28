@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demand Radar</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><h1>Demand Radar</h1><p id="status" role="status"></p></div>
+  <div class="actions">
+    <button id="download" class="quiet" hidden>Download report</button>
+    <button id="stop" hidden>Stop</button>
+    <button id="continue" hidden>Continue last run</button>
+    <button id="new" class="primary">Start research</button>
+  </div>
+</header>
+
+<main>
+  <p id="problem" class="notice bad" role="alert" hidden></p>
+  <section id="setup" class="notice" aria-labelledby="setup-title" hidden>
+    <h2 id="setup-title">Before you can search Reddit</h2>
+    <ul id="setup-list"></ul>
+    <form id="key-form" class="inline" hidden>
+      <label for="key">Reddit API key</label>
+      <input id="key" type="password" autocomplete="off" spellcheck="false">
+      <button>Use key</button>
+      <p class="hint">Kept only until you close Demand Radar.</p>
+    </form>
+  </section>
+
+  <section id="progress" class="card" aria-labelledby="progress-title" hidden>
+    <div class="row"><h2 id="progress-title"></h2><p id="usage" class="hint"></p></div>
+    <ol id="steps" class="steps"></ol>
+    <p id="job-message"></p>
+    <details><summary>Activity</summary><ul id="log" class="log"></ul></details>
+  </section>
+
+  <dl id="stats" class="stats" hidden></dl>
+
+  <section id="empty" class="empty" hidden>
+    <h2>No ideas yet</h2>
+    <p>Start research to read public discussions, pull out what people ask for, and group it into product ideas ranked by evidence.</p>
+  </section>
+
+  <section id="results" hidden aria-labelledby="results-title">
+    <div class="row">
+      <h2 id="results-title">Ideas</h2>
+      <button id="toggle-weights" class="quiet" aria-expanded="false" aria-controls="weights">Adjust ranking</button>
+    </div>
+    <form id="weights" class="card" hidden>
+      <p class="hint">How much each criterion counts. The ranking updates as you move a slider.</p>
+      <div id="sliders" class="sliders"></div>
+      <button type="button" id="reset-weights">Reset to defaults</button>
+    </form>
+    <form id="filters" class="filters">
+      <label>Find <input id="f-text" type="search" placeholder="Title or problem"></label>
+      <label>Validation <select id="f-validation"><option value="">Any</option><option>Strong</option><option>Moderate</option><option>Weak</option></select></label>
+      <label>Payment <select id="f-payment"><option value="">Any</option><option value="proven">Proven</option><option value="likely">Likely</option><option value="unproven">Unproven</option></select></label>
+      <label>Buyer <select id="f-buyer"><option value="">Any</option><option value="individual">Individual</option><option value="professional">Professional</option><option value="business">Business</option><option value="none">Unclear</option></select></label>
+      <p id="shown" class="hint" role="status"></p>
+    </form>
+    <div id="split" class="split">
+      <div class="table-wrap card">
+        <table>
+          <thead><tr id="head"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="provisional" class="hint pad" hidden>* Provisional: some criteria have not been judged yet, so the score covers only the rest.</p>
+      </div>
+      <aside id="detail" class="card detail" aria-label="Idea details" tabindex="-1" hidden></aside>
+    </div>
+  </section>
+</main>
+
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <form id="start-form" method="dialog">
+    <h2 id="dialog-title">Start research</h2>
+    <fieldset>
+      <legend>Where to look</legend>
+      <label class="option"><input type="radio" name="where" value="search" checked><span><b>Search Reddit</b><small>Finds and reads new discussions, then checks payment evidence.</small></span></label>
+      <label class="option"><input type="radio" name="where" value="stored"><span><b>Stored discussions only</b><small>Processes what is already saved. Makes no Reddit calls.</small></span></label>
+    </fieldset>
+    <fieldset id="limits">
+      <legend>Limits for each run</legend>
+      <label>Reddit calls <input id="l-max_mcp_calls" type="number" min="1" max="5000" required></label>
+      <label>Discussions to read <input id="l-max_threads" type="number" min="1" max="1000" required></label>
+      <label>Ideas to check for payment evidence <input id="l-max_ideas" type="number" min="0" max="100" required></label>
+      <label class="check"><input id="refresh" type="checkbox"> Ignore saved Reddit responses</label>
+    </fieldset>
+    <p id="cost" class="hint">Reddit calls may cost money, depending on your API plan. Claude calls count towards your Claude plan.</p>
+    <p id="dialog-error" class="error" role="alert"></p>
+    <div class="buttons"><button type="button" id="cancel">Cancel</button><button class="primary" id="go">Start</button></div>
+  </form>
+</dialog>
+</body>
+</html>

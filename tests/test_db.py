@@ -112,3 +112,11 @@ def test_new_idea_defaults_to_unproven(seed, conn):
 
 def test_salt_is_stable(conn):
     assert db.get_or_create_salt(conn) == db.get_or_create_salt(conn)
+
+
+def test_many_threads_can_open_a_new_database(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    for n in range(4):
+        path = tmp_path / f"{n}.db"
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda _: db.connect(path).close(), range(8)))

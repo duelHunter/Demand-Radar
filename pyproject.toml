@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["mcp>=2,<3"]
 
 [project.scripts]
-demandradar = "demandradar.cli:main"
+demandradar = "demandradar.__main__:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
@@ -20,6 +20,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "demandradar.core" = ["migrations/*.sql"]
+"demandradar" = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

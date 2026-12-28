@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from ..core.budget import BudgetExceeded
 from ..core.config import CollectConfig
 from ..core.db import mark_work
-from ..core.lens import Lens
+from ..core.lens import IgnoreRules, Lens
 from ..llm.client import LLM, LLMError
 from ..sources.base import ItemData, Source, SourceError
 from ..sources.flagging import classify, flag_item
@@ -37,22 +37,50 @@ MAX_FAILURES_IN_A_ROW = 3     # the source is probably down or refusing; calls m
 
 _COMMUNITY = re.compile(r"^[A-Za-z0-9_]{2,40}$")
 
+QUERIES_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"query": {"type": "string"}, "community": {"type": "string"}},
+        "required": ["query", "community"],
+    },
+}
 COLLECT_SCHEMA = {
     "type": "object",
     "properties": {
-        "queries": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"query": {"type": "string"}, "community": {"type": "string"}},
-                "required": ["query", "community"],
-            },
-        },
+        "queries": QUERIES_SCHEMA,
         "read": {"type": "array", "items": {"type": "string"}},
         "stop": {"type": "boolean"},
     },
     "required": ["queries", "read", "stop"],
 }
+
+
+def clean_queries(raw: list, already: set[tuple[str, str]] = frozenset()) -> list[tuple[str, str]]:
+    """The valid, not yet seen (query, community) pairs of a model answer. `already` holds
+    lower-case (community, query) pairs."""
+    out: list[tuple[str, str]] = []
+    seen = set(already)
+    for q in raw:
+        if not isinstance(q, dict) or not isinstance(q.get("query"), str):
+            continue
+        query = " ".join(q["query"].split())[:MAX_QUERY_CHARS]
+        community = re.sub(r"^/?r/", "", str(q.get("community") or "").strip())
+        if not query or (community and not _COMMUNITY.match(community)):
+            continue
+        if (community.lower(), query.lower()) not in seen:
+            seen.add((community.lower(), query.lower()))
+            out.append((query, community))
+    return out
+
+
+def candidate_line(label: str, item: ItemData, rules: IgnoreRules) -> str:
+    """One unread discussion as the model sees it."""
+    promo = " (promo)" if classify(rules, title=item.title, text=item.body, author_hash=None) else ""
+    excerpt = " ".join(item.body.split())[:MAX_EXCERPT_CHARS]
+    comments = "?" if item.engagement is None else item.engagement
+    return (f"{label}{promo} [{item.community or item.source}, {comments} comments]"
+            f" {' '.join((item.title or '').split())[:200]}" + (f" - {excerpt}" if excerpt else ""))
 
 
 @dataclass
@@ -172,14 +200,7 @@ class _Collector:
                  "", "SEARCHES SO FAR:", *(self.history or ["(none yet)"]),
                  "", "UNREAD CANDIDATES:"]
         shown = list(self.unread.values())[-MAX_CANDIDATES_SHOWN:]
-        for label in shown:
-            item = self.labels[label]
-            promo = " (promo)" if classify(self.lens.ignore, title=item.title, text=item.body,
-                                           author_hash=None) else ""
-            excerpt = " ".join(item.body.split())[:MAX_EXCERPT_CHARS]
-            comments = "?" if item.engagement is None else item.engagement
-            lines.append(f"{label}{promo} [{item.community or item.source}, {comments} comments]"
-                         f" {' '.join((item.title or '').split())[:200]}" + (f" - {excerpt}" if excerpt else ""))
+        lines += [candidate_line(label, self.labels[label], self.lens.ignore) for label in shown]
         if not shown:
             lines.append("(none)")
         return "\n".join(lines)
@@ -195,17 +216,7 @@ class _Collector:
             if item and item.external_id in self.unread and item.external_id not in refs:
                 refs.append(item.external_id)
         stop = data.get("stop") is True
-        queries: list[tuple[str, str]] = []
-        for q in data["queries"] if searching and not stop else []:
-            if not isinstance(q, dict) or not isinstance(q.get("query"), str):
-                continue
-            query = " ".join(q["query"].split())[:MAX_QUERY_CHARS]
-            community = re.sub(r"^/?r/", "", str(q.get("community") or "").strip())
-            if not query or (community and not _COMMUNITY.match(community)):
-                continue
-            seen = self.searched | {(c.lower(), t.lower()) for t, c in queries}
-            if (community.lower(), query.lower()) not in seen:
-                queries.append((query, community))
+        queries = clean_queries(data["queries"], self.searched) if searching and not stop else []
         return queries[:self.limits.queries_per_round], \
             refs[:min(self.limits.reads_per_round, self.reads_left)], stop
 

@@ -8,72 +8,36 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from urllib.parse import quote as url_quote, urlsplit
+from collections.abc import Sequence
 
 from ..core.db import utcnow
-from ..core.invariants import quote_in_text
 from ..core.lens import Rubric
-from ..core.models import DEMAND_KINDS, ClaimKind, PaymentStatus
+from ..core.models import PaymentStatus
 from ..stages.score import ScoredIdea, rank_ideas
+from .evidence import Quote, idea_evidence, mask, payment_search, place, safe_url
 
 MAX_QUOTES_PER_SECTION = 12
 TOP_IDEAS = 5
 
-_USERNAME = re.compile(r"(?<![\w/])(/?u/|(?:https?://)?(?:\w+\.)?reddit\.com/u(?:ser)?/)[A-Za-z0-9_-]+", re.IGNORECASE)
-_PROFILE = re.compile(r"\bu_[A-Za-z0-9_-]+|/u(?:ser)?/", re.IGNORECASE)   # posts on a user's own profile page
 _SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#~&])")
-_LABELS = {
-    "explicit_demand": "asks for a solution", "implicit_demand": "describes the problem",
-    "wtp_direct": "would pay", "wtp_spend": "already pays for a workaround",
-    "wtp_market": "paid product exists", "wtp_cost": "cost of the problem",
-    "competitor_mention": "existing tool", "counter_evidence": "evidence against",
-}
-_PAYMENT = {str(k) for k in ClaimKind if str(k).startswith("wtp_")}
-_DEMAND_ONLY = {str(k) for k in DEMAND_KINDS} - _PAYMENT
 
 
 def md(text: str | None) -> str:
     """Untrusted text as one line of inert Markdown, with usernames masked."""
-    masked = _USERNAME.sub("[user]", " ".join((text or "").split()))
-    return _SPECIAL.sub(r"\\\1", masked)
+    return _SPECIAL.sub(r"\\\1", mask(text))
 
 
 def link(text: str, url: str | None) -> str:
-    try:
-        parts = urlsplit(url or "")
-        safe = parts.scheme in ("http", "https") and bool(parts.netloc) and not _PROFILE.search(url or "")
-    except ValueError:
-        safe = False
-    return f"[{text}]({url_quote(url, safe=':/?&=%#+,;@~-._')})" if safe else text
+    target = safe_url(url)
+    return f"[{text}]({target})" if target else text
 
 
-def _place(row: sqlite3.Row) -> str:
-    community = row["community"]
-    if community and community.lower().startswith("u_"):
-        community = "user profile"
-    return f"{row['source']} / {community}" if community else row["source"]
+def _quote_line(q: Quote) -> str:
+    when = f", {q.date}" if q.date else ""
+    return f"- \"{md(q.text)}\" ({'; '.join(q.notes)}). {link(md(q.where), q.url)}{when} `C{q.claim_id}`"
 
 
-def _evidence(conn: sqlite3.Connection, idea_id: int) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT e.*, ic.stance FROM idea_claims ic JOIN claim_evidence e ON e.claim_id = ic.claim_id"
-        " WHERE ic.idea_id = ? ORDER BY e.item_id, e.claim_id", (idea_id,)).fetchall()
-
-
-def _quote_line(row: sqlite3.Row) -> str:
-    notes = [_LABELS[row["kind"]]]
-    if row["role"]:
-        notes.append(row["role"])
-    if row["comment_id"] is None and not quote_in_text(row["quote"], row["item_body"]):
-        notes.append("title only")
-    if row["promotional"]:
-        notes.append("promotional source")
-    where = link(md(f"{_place(row)}: {row['title'] or 'untitled'}"), row["url"])
-    when = f", {row['created_at'][:10]}" if row["created_at"] else ""
-    return f"- \"{md(row['quote'])}\" ({'; '.join(notes)}). {where}{when} `C{row['claim_id']}`"
-
-
-def _section(title: str, rows: list[sqlite3.Row], empty: str | None = None) -> list[str]:
+def _section(title: str, rows: Sequence[Quote], empty: str | None = None) -> list[str]:
     if not rows:
         return [f"**{title}.** {empty}", ""] if empty else []
     lines = [f"**{title}**", "", *(_quote_line(r) for r in rows[:MAX_QUOTES_PER_SECTION])]
@@ -87,13 +51,14 @@ def _score_text(s: ScoredIdea) -> str:
 
 
 def _name(criterion: str) -> str:
-    return criterion.replace("_", " ").capitalize()
+    return criterion.replace("_", " ").capitalize().replace("Mvp", "MVP")
 
 
 def _idea(conn: sqlite3.Connection, rank: int, s: ScoredIdea) -> list[str]:
-    rows = _evidence(conn, s.idea_id)
-    honest = [r for r in rows if not r["promotional"]]
+    evidence = idea_evidence(conn, s.idea_id)
     ind = s.independence
+    searched = payment_search(conn, s.idea_id)
+    nothing = f"None found after {searched}." if searched else "None found, and not searched for specifically yet."
     lines = [
         f'<a id="idea-{s.idea_id}"></a>', "", f"### {rank}. {md(s.title)}", "",
         f"**Score {_score_text(s)}** | Validation: {s.validation} | Payment: {s.payment_status}"
@@ -101,12 +66,12 @@ def _idea(conn: sqlite3.Connection, rank: int, s: ScoredIdea) -> list[str]:
         f"**Problem.** {md(s.problem) or 'Not described.'}", "",
         f"**Independence.** {ind.independent_discussions} independent discussion(s): {ind.threads} thread(s),"
         f" {ind.authors} known author(s), {ind.sources} source(s).", "",
-        *_section("Demand evidence", [r for r in honest if r["kind"] in _DEMAND_ONLY and r["stance"] == "supports"],
+        *_section("Demand evidence", evidence.demand,
                   "None beyond the payment evidence below."),
-        *_section("Payment evidence", [r for r in honest if r["kind"] in _PAYMENT and r["stance"] == "supports"],
-                  "None found. This means not found yet, not that people will not pay."),
-        *_section("Existing tools mentioned", [r for r in rows if r["kind"] == "competitor_mention"]),
-        *_section("Evidence against", [r for r in honest if r["stance"] == "contradicts"], "None found."),
+        *_section("Payment evidence", evidence.payment, nothing + " That is not proof that people will not pay."),
+        *([f"Checked with {searched}.", ""] if evidence.payment and searched else []),
+        *_section("Existing tools mentioned", evidence.tools),
+        *_section("Evidence against", evidence.against, "None found."),
         "**Score breakdown**", "", "| Criterion | Value /100 | Weight | Basis |", "|---|---:|---:|---|",
     ]
     for c in s.criteria:
@@ -140,7 +105,9 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         f"- Validation: {labels.count('Strong')} strong, {labels.count('Moderate')} moderate,"
         f" {labels.count('Weak')} weak.",
         "- Payment evidence: " + ", ".join(
-            f"{sum(s.payment_status == p for s in ranked)} {p}" for p in PaymentStatus) + ".", "",
+            f"{sum(s.payment_status == p for s in ranked)} {p}" for p in PaymentStatus)
+        + f". Searched for specifically on {sum(payment_search(conn, s.idea_id) is not None for s in ranked)}"
+        f" of {len(ranked)} ideas.", "",
         "**How to read this**", "",
         "- Every quote was checked word for word against the stored discussion.",
         "- Validation measures demand only. Weak means fewer than"
@@ -155,7 +122,7 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         lines.append(f"- {promo} promotional or bot post(s) were used only to identify existing tools.")
     if unfinished:
         lines.append(f"- **Incomplete run:** the latest run did not finish: {', '.join(unfinished)}."
-                     " `demandradar resume` continues it.")
+                     " Use Continue in Demand Radar to finish it.")
 
     lines += ["", '<a id="ranking"></a>', "", "## Ranking", ""]
     if ranked:
@@ -187,6 +154,6 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
     index = conn.execute(
         "SELECT i.source, i.community, i.title, i.url, i.flag, COUNT(c.id) AS n FROM items i"
         " JOIN claims c ON c.item_id = i.id GROUP BY i.id ORDER BY i.source, i.community, i.id").fetchall()
-    lines += [f"- {link(md(_place(r) + ': ' + (r['title'] or 'untitled')), r['url'])}: {r['n']} quote(s)"
+    lines += [f"- {link(md(place(r) + ': ' + (r['title'] or 'untitled')), r['url'])}: {r['n']} quote(s)"
               + (" (promotional)" if r["flag"] else "") for r in index] or ["No evidence yet."]
     return "\n".join(lines).rstrip() + "\n"

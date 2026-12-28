@@ -59,6 +59,17 @@ class CollectConfig:
 
 
 @dataclass(frozen=True)
+class ValidateConfig:
+    """Which ideas get targeted research, and how much each may use."""
+
+    max_ideas: int = 10                 # best-ranked first, per run
+    min_discussions: int = 2            # skip ideas with fewer independent discussions
+    queries_per_idea: int = 3
+    reads_per_idea: int = 4
+    recheck_days: int = 30              # an idea checked more recently than this is skipped
+
+
+@dataclass(frozen=True)
 class LLMConfig:
     """Where the `claude` program is. Empty means look on PATH. `~` and wildcards work; the
     newest match wins, so a path inside a versioned folder survives updates."""
@@ -92,6 +103,7 @@ class Config:
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     cache: CacheConfig = field(default_factory=CacheConfig)
     collect: CollectConfig = field(default_factory=CollectConfig)
+    validate: ValidateConfig = field(default_factory=ValidateConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     mcp: dict[str, McpConfig] = field(default_factory=dict)  # keyed by source name
 
@@ -116,7 +128,7 @@ def from_dict(data: dict[str, Any]) -> Config:
     data = dict(data)
     kwargs: dict[str, Any] = {}
     for section, cls in (("models", ModelsConfig), ("budget", BudgetConfig), ("cache", CacheConfig),
-                         ("collect", CollectConfig), ("llm", LLMConfig)):
+                         ("collect", CollectConfig), ("validate", ValidateConfig), ("llm", LLMConfig)):
         if section in data:
             kwargs[section] = _build(cls, data.pop(section), section)
     if "mcp" in data:

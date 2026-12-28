@@ -9,3 +9,6 @@ __pycache__/
 *.db
 reports/
 demandradar.toml
+demandradar.settings.json
+.env
+.mcp.json

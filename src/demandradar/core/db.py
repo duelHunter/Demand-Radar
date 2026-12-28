@@ -5,11 +5,16 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+
+
+# Threads opening a new database at the same moment would otherwise both try to create it.
+_opening = threading.Lock()
 
 
 class MigrationError(RuntimeError):
@@ -25,9 +30,14 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    if str(path) != ":memory:":
-        conn.execute("PRAGMA journal_mode = WAL")
-    migrate(conn)
+    try:
+        with _opening:
+            if str(path) != ":memory:":
+                conn.execute("PRAGMA journal_mode = WAL")
+            migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 

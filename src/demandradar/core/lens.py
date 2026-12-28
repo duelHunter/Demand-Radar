@@ -20,7 +20,7 @@ DEMAND = "repeated_demand"
 PAYMENT = "willingness_to_pay"
 PAYMENT_KINDS = (ClaimKind.WTP_DIRECT, ClaimKind.WTP_SPEND, ClaimKind.WTP_MARKET, ClaimKind.WTP_COST)
 MIN_MODERATE = 3   # spec: fewer than 3 independent discussions is always Weak
-PROMPTS = ("collect", "extract", "cluster")
+PROMPTS = ("collect", "extract", "cluster", "wtp")
 
 
 @dataclass(frozen=True)
@@ -121,7 +121,8 @@ def parse_seeds(data: dict[str, Any]) -> Seeds:
     return Seeds(_strings(data["communities"], "communities"), _strings(data["query_styles"], "query_styles"))
 
 
-def load_lens(lenses_dir: str | Path, name: str) -> Lens:
+def load_lens(lenses_dir: str | Path, name: str, weights: dict[str, float] | None = None) -> Lens:
+    """`weights` replaces the rubric's weights of the same name (set in the interface)."""
     folder = Path(lenses_dir) / name
 
     def read(file: str) -> dict[str, Any]:
@@ -134,9 +135,12 @@ def load_lens(lenses_dir: str | Path, name: str) -> Lens:
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path}: {exc}") from exc
 
+    rubric = read("rubric.toml")
+    if weights and isinstance(rubric.get("weights"), dict):
+        rubric["weights"].update({k: v for k, v in weights.items() if k in rubric["weights"]})
     return Lens(
         name=name,
-        rubric=parse_rubric(read("rubric.toml")),
+        rubric=parse_rubric(rubric),
         ignore=parse_ignore_rules(read("ignore_rules.toml")),
         seeds=parse_seeds(read("seeds.toml")),
         prompts={p: load_prompt(lenses_dir, name, p) for p in PROMPTS},

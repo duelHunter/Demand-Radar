@@ -102,13 +102,13 @@ Per item, an LLM call returns schema-validated claims (kind, speaker role, verba
 The LLM assigns claims to ideas in batches (no embeddings are available). Demand claims go first and may create ideas; competitor, market-price and counter-evidence claims may only join one. An assigned claim is never re-clustered, so results and manual merges stay stable. Manual split is not built yet.
 
 ### 6.4 Validate
-Plugin interface: `validate(idea, db) -> result`, registered by name.
+Plugin interface, registered by name: `gather(research, idea)` does targeted research and stores the discussions it reads; the pipeline then runs the normal extract and cluster stages on them, so new evidence passes the same quote check; `assess(db, idea)` records the result in plain code. The best-ranked ideas with at least 2 independent discussions are validated, up to a per-run maximum, and not again for 30 days.
 
 Version 1 validator, **WTP mining**: gathers existing wtp claims and runs targeted searches for price and spend signals tied to the idea's competitors (price complaints, "I pay $X", switching because of cost, quote requests). Each signal is placed on an evidence ladder, strongest first:
 
 1. **Direct**: "I'd pay", or a stated price.
 2. **Spend proof**: someone already pays for a workaround (subscription, freelancer, paid tool).
-3. **Market proof**: paid competitors with real users and published pricing (competitor pricing pages, Chrome Web Store listings; read through the `Source` interface like any other source).
+3. **Market proof**: paid competitors with real users and published pricing (competitor pricing pages, Chrome Web Store listings; read through the `Source` interface like any other source). *Not built yet: it needs a source for those pages. For now market proof comes only from prices people quote in discussions.*
 4. **Cost of the problem**: hours lost or revenue at stake.
 5. **Frustration only**: counts for nothing.
 
@@ -140,7 +140,9 @@ Rules:
 ### 6.7 Error handling and budgets
 A failed LLM call or schema mismatch marks the work item `failed` with a reason and the run continues. `resume` re-runs only failed and missing work. Token and MCP-call budgets stop a run cleanly with a partial, usable database.
 
-## 7. Outputs
+## 7. Interface and outputs
+
+**Interface.** A local web page replaces all commands. Double-click `Demand Radar.bat` (or run `python -m demandradar`); it opens in the browser. It starts, stops and continues research with live progress, sets the limits and the Reddit key (kept in memory only), and shows the results: sortable and filterable ranking, weight sliders that re-rank live, per-idea evidence with links, and a report download. Built on the Python standard library: `service.py` runs one background job and answers questions, `server.py` serves it on 127.0.0.1 only and refuses requests from other websites, `web/` holds the page. This covers most of item 2 below; the advocate and skeptic arguments join it with the review panel.
 
 All renderers read only from the database.
 
@@ -165,7 +167,7 @@ demand-radar/
     validators/  wtp.py
     llm/         client.py, schemas.py, prompt loader
     render/      report.py, dashboard.py, brief.py, spec.py, pdf.py
-    cli.py       demandradar run | resume | rerank | render | spec <id>
+    pipeline.py, service.py, server.py, web/, __main__.py (opens the interface)
   tests/
   docs/superpowers/specs/
 ```
@@ -184,8 +186,8 @@ Each step is usable on its own.
 1. Core: DB, migrations, models, config, budget.
 2. Source layer: MCP client, cache, Reddit source.
 3. Extract with quote check, then cluster.
-4. Collect, ignore rules, scoring, the plain report renderer and the CLI (first end-to-end run).
-5. WTP validator.
+4. Collect, ignore rules, scoring and the plain report renderer (first end-to-end run).
+5. WTP validator, then the local interface.
 6. Review panel.
 7. Dashboard, briefs, PDF themes.
 8. MVP spec generator, then monitors and run diffs.

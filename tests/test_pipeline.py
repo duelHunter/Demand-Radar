@@ -1,10 +1,9 @@
-"""The whole pipeline offline, the report, and the command line."""
+"""The whole pipeline offline, and the report."""
 
 import re
 
 import pytest
 
-from demandradar import cli
 from demandradar.core import db
 from demandradar.core.budget import Budget
 from demandradar.core.config import Config, from_dict, load_config
@@ -78,8 +77,8 @@ def test_failure_then_resume_completes(conn):
     flaky = FakeLLM(lambda p: LLMError("overloaded") if p.startswith("Source:") and "exporter? 1" in p
                     else answer(p))
     run_id, ok, _ = run_all(conn, flaky, FakeSource(threads()))
-    assert not ok and "did not finish: extract." in render_report(conn, LENS.rubric)
-    _, ok, _ = run_all(conn, FakeLLM(answer), None, run_id=run_id)
+    assert not ok and "did not finish: extract, validate." in render_report(conn, LENS.rubric)
+    _, ok, _ = run_all(conn, FakeLLM(answer), FakeSource(threads()), run_id=run_id)
     assert ok and "Incomplete run" not in render_report(conn, LENS.rubric)
 
 
@@ -87,15 +86,15 @@ def test_failed_cluster_batch_leaves_no_stale_marker(conn):
     bad = FakeLLM(lambda p: LLMError("x") if p.startswith("EXISTING") else answer(p))
     run_id, ok, _ = run_all(conn, bad, FakeSource(threads()))
     assert not ok
-    _, ok, _ = run_all(conn, FakeLLM(answer), None, run_id=run_id)
+    _, ok, _ = run_all(conn, FakeLLM(answer), FakeSource(threads()), run_id=run_id)
     assert ok and "Incomplete run" not in render_report(conn, LENS.rubric)
 
 
 def test_budget_stop_is_reported(conn):
     _, ok, said = run_all(conn, FakeLLM(answer, input_tokens=100), FakeSource(threads()),
                           budget=Budget(max_input_tokens=250))
-    assert not ok and "Stopped by the budget" in said
-    assert "did not finish: extract, cluster." in render_report(conn, LENS.rubric)
+    assert not ok and "Stopped early" in said
+    assert "did not finish: extract, cluster, validate." in render_report(conn, LENS.rubric)
 
 
 def test_empty_database_renders(conn):
@@ -131,52 +130,11 @@ def test_profile_community_is_masked(seed, conn):
     assert "bob" not in render_report(conn, LENS.rubric)
 
 
-# --- command line ---
-
-@pytest.fixture
-def project(tmp_path):
-    cfg = tmp_path / "c.toml"
-    cfg.write_text(f"db_path = '{(tmp_path / 'x.db').as_posix()}'\noutput_dir = '{(tmp_path / 'out').as_posix()}'\n")
-    return tmp_path, ["--config", str(cfg)]
-
+# --- configuration ---
 
 def test_example_config_is_valid():
     cfg = load_config("demandradar.example.toml")
     assert cfg.mcp["reddit"].command == "npx" and cfg.budget.max_mcp_calls == 100
-
-
-def test_commands_without_a_database(project, capsys):
-    tmp, base = project
-    for command in ("rerank", "render", "resume"):
-        assert cli.main([*base, command]) == 2
-        assert "demandradar run" in capsys.readouterr().err
-    assert not (tmp / "x.db").exists()
-
-
-def test_run_without_reddit_config_records_nothing(project, capsys, monkeypatch):
-    tmp, base = project
-    monkeypatch.setattr(cli, "ClaudeCodeLLM", lambda **kw: FakeLLM(answer))
-    assert cli.main([*base, "run"]) == 2
-    assert "[mcp.reddit]" in capsys.readouterr().err and not (tmp / "x.db").exists()
-
-
-def test_run_no_collect_then_rerank_render_resume(project, capsys, monkeypatch):
-    from demandradar.sources.ingest import save_thread
-    tmp, base = project
-    monkeypatch.setattr(cli, "ClaudeCodeLLM", lambda **kw: FakeLLM(answer))
-    conn = db.connect(tmp / "x.db")
-    for t in threads()[:3]:
-        save_thread(conn, t)
-    conn.close()
-    assert cli.main([*base, "run", "--no-collect"]) == 0
-    assert (tmp / "out" / "demand-radar-report.md").is_file()
-    assert cli.main([*base, "rerank"]) == 0
-    assert "Tab | exporter" in capsys.readouterr().out
-    assert cli.main([*base, "render", "--out", str(tmp / "other")]) == 0
-    assert (tmp / "other" / "demand-radar-report.md").is_file()
-    assert cli.main([*base, "resume"]) == 0                     # needs no source: collecting was never asked for
-    assert "Resuming run 1" in capsys.readouterr().out
-    assert cli.main([*base, "resume", "--run", "9"]) == 2
 
 
 def test_find_claude(tmp_path):

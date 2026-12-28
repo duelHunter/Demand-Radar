@@ -1,5 +1,5 @@
-# Copy to demandradar.toml (ignored by git) and adjust. Everything here is optional except
-# [mcp.reddit], which `demandradar run` needs to collect discussions.
+# The interface uses this file as it is. To change something, copy it to demandradar.toml
+# (ignored by git) and edit the copy. Limits and weights set in the interface win over both.
 
 db_path = "demandradar.db"
 lens = "chrome_extension"
@@ -11,7 +11,7 @@ claude_binary = "~/.vscode/extensions/anthropic.claude-code-*/resources/native-b
 
 [mcp.reddit]
 # Needs Node.js. The API key is read from the environment and never stored here:
-#   $env:REDDITAPIS_KEY = "..."
+# Enter it in the interface, or set it as a Windows environment variable to keep it.
 command = "npx"
 args = ["-y", "redditapis-mcp@latest"]
 env_passthrough = ["REDDITAPIS_KEY"]
@@ -21,6 +21,12 @@ max_mcp_calls = 100         # source calls can cost money; cached ones are free
 max_input_tokens = 2_000_000
 max_output_tokens = 400_000
 
+# With these limits collecting uses at most 64 calls and validating 35, so one run fits the budget.
 [collect]
-max_rounds = 8
-max_threads = 60
+max_rounds = 5
+max_threads = 40
+
+[validate]                  # extra searches for payment evidence, best-ranked ideas first
+max_ideas = 5
+queries_per_idea = 3
+reads_per_idea = 4
