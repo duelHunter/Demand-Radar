@@ -46,6 +46,8 @@ class SearchResult:
 class Thread:
     item: ItemData
     comments: tuple[CommentData, ...] = ()
+    hidden: int = 0                    # comments known to exist that could not be loaded
+    retry: bool = False                # loading them failed, so another try may work
 
 
 class Source(ABC):
@@ -65,5 +67,10 @@ class Source(ABC):
         """Find items matching a query, optionally inside one community."""
 
     @abstractmethod
-    def fetch_thread(self, ref: str, *, limit: int = 100) -> Thread:
-        """Fetch one item with its comments. `ref` is an external id, URL or permalink."""
+    def fetch_thread(self, ref: str, *, limit: int = 500) -> Thread:
+        """Fetch one item with all its comments. `ref` is an external id, URL or permalink."""
+
+    def recheck(self, ref: str) -> Thread | None:
+        """Complete a discussion stored before hidden comments were tracked. None if the source
+        no longer knows what it returned back then. Must not make a call unless one is needed."""
+        return None

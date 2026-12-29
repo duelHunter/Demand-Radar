@@ -12,3 +12,4 @@ demandradar.toml
 demandradar.settings.json
 .env
 .mcp.json
+*.db-*

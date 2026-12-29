@@ -4,7 +4,7 @@ from demandradar.core.budget import Budget
 from demandradar.core.db import start_run
 from demandradar.llm.client import FakeLLM, LLMError, MeteredLLM
 from demandradar.stages.extract import (
-    MAX_PROMPT_CHARS, build_item_prompt, extract_items,
+    MAX_CLAIMS_PER_PART, MAX_PROMPT_CHARS, build_item_prompts, extract_items,
 )
 
 BODY = "I spend hours exporting my tabs by hand. Is there any tool for this?"
@@ -35,22 +35,74 @@ def run(conn, llm, **kw):
 
 def test_prompt_labels_and_orders_comments(conn, thread):
     item, c1, c2 = thread
-    prompt = build_item_prompt(conn, item)
+    [prompt] = build_item_prompts(conn, item)
     assert "[post]" in prompt and BODY in prompt and "reddit / chrome" in prompt
     assert prompt.index(f"[c{c1}]") < prompt.index(f"[c{c2}]")          # higher score first
     assert f"(reply to c{c1})" in prompt
 
 
-def test_prompt_is_capped(seed, conn):
-    item = seed.item("big", body="x" * 20_000)
-    for i in range(60):
-        seed.comment(item, body="y" * 1400)
-    assert len(build_item_prompt(conn, item)) <= MAX_PROMPT_CHARS + 1_600
+def test_long_discussions_are_split_never_cut(seed, conn):
+    words = " ".join(f"p{n}" for n in range(4_000))                       # longer than one piece
+    item = seed.item("big", body=words)
+    long_comment = " ".join(f"w{n}" for n in range(3_000))
+    ids = [seed.comment(item, body=f"comment {n} " + "y" * 1_400) for n in range(60)]
+    ids.append(seed.comment(item, body=long_comment))
+    prompts = build_item_prompts(conn, item)
+    text = "\n".join(prompts)
+    assert len(prompts) > 3 and all(len(p) <= MAX_PROMPT_CHARS for p in prompts)
+    assert all(f"[c{i}]" in text for i in ids) and all(f"comment {n} y" in text for n in range(60))
+    seen = set(text.split())
+    assert set(words.split()) <= seen and set(long_comment.split()) <= seen    # no word lost or broken
+    assert all(p.startswith("Source: ") and "[post]" in p for p in prompts)
+
+
+def test_low_scored_nested_reply_in_a_later_part_is_read_with_its_context(seed, conn):
+    item = seed.item("deep", body="How do you export tabs?")
+    parent = None
+    for n in range(40):                                                    # one long reply chain
+        last, parent = parent, seed.comment(item, body=f"level {n} " + "z" * 1_400)
+        conn.execute("UPDATE comments SET parent_id = ?, score = 5 WHERE id = ?", (last, parent))
+    deep = seed.comment(item, body="I'd pay $10 a month for this")
+    conn.execute("UPDATE comments SET parent_id = ?, score = -7 WHERE id = ?", (parent, deep))
+
+    def model(prompt):
+        found = [claim(f"c{deep}", "I'd pay $10 a month for this", kind="wtp_direct")] if f"[c{deep}]" in prompt else []
+        return {"claims": found}
+    prompts = build_item_prompts(conn, item)
+    assert len(prompts) > 1 and f"[c{deep}] (reply to c{parent}) (score -7)" in prompts[-1]
+    assert ', which said: "level ' in prompts[1]                           # what it answers is in part 1
+    rep = run(conn, FakeLLM(model), item_ids=[item])
+    assert (rep.items_done, rep.claims_kept) == (1, 1)
+
+
+def test_only_a_failed_part_is_read_again(seed, conn):
+    item = seed.item("parts", body="post")
+    for n in range(40):
+        seed.comment(item, body=f"comment {n} " + "y" * 1_400)
+    second = build_item_prompts(conn, item)[1]
+    rep = run(conn, FakeLLM(lambda p: LLMError("x") if p == second else {"claims": []}), item_ids=[item])
+    assert (rep.items_done, rep.items_failed) == (0, 1)
+    again = FakeLLM({"claims": []})
+    assert run(conn, again, item_ids=[item]).items_done == 1 and [c["prompt"] for c in again.calls] == [second]
+
+
+def test_up_to_forty_claims_per_part(seed, conn):
+    item = seed.item("many", body=" ".join(f"wish{n:02}" for n in range(50)))
+    rep = run(conn, FakeLLM({"claims": [claim("post", f"wish{n:02}") for n in range(50)]}), item_ids=[item])
+    assert (rep.claims_kept, rep.claims_dropped) == (MAX_CLAIMS_PER_PART, 10)
+
+
+def test_longer_or_shorter_version_of_a_known_quote_is_not_a_new_claim(conn, thread):
+    run(conn, FakeLLM({"claims": [claim("post", "Is there any tool for this?")]}))
+    run_id = start_run(conn, "t", "h")
+    extract_items(conn, FakeLLM({"claims": [claim("post", "any tool for this?")]}), run_id=run_id,
+                  system_prompt="SYS2", version="p-2", model="m")
+    assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 1
 
 
 def test_empty_item_has_no_prompt(seed, conn):
-    assert build_item_prompt(conn, seed.item("e", body="")) is None
-    assert build_item_prompt(conn, 999) is None
+    assert build_item_prompts(conn, seed.item("e", body="")) == []
+    assert build_item_prompts(conn, 999) == []
 
 
 def test_verified_claims_are_stored_with_fields(conn, thread):

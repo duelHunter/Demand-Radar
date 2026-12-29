@@ -24,7 +24,7 @@ from .core.config import Config, ConfigError, from_dict
 from .core.lens import Lens, load_lens
 from .llm.client import LLM, ClaudeCodeLLM, LLMError, MeteredLLM, find_claude
 from .pipeline import run_stages, write_report
-from .render.evidence import idea_evidence, mask, payment_search
+from .render.evidence import comment_coverage, idea_evidence, mask, payment_search
 from .render.pdf import PdfError, to_pdf
 from .render.report import render_report
 from .sources.base import Source
@@ -304,7 +304,7 @@ class Service:
                 # For showing roughly how many Reddit calls the chosen limits lead to.
                 "effort": {"max_rounds": c.max_rounds, "reads_per_round": c.reads_per_round,
                            "queries_per_round": c.queries_per_round,
-                           "calls_per_idea": v.queries_per_idea + v.reads_per_idea},
+                           "queries_per_idea": v.queries_per_idea, "reads_per_idea": v.reads_per_idea},
                 "limits": {name: getattr(getattr(cfg, section), key) for name, (section, key, _, _) in LIMITS.items()}}
 
     @staticmethod
@@ -320,11 +320,13 @@ class Service:
         weights = self.lens(cfg).rubric.weights
         defaults = load_lens(self.root / cfg.lenses_dir, cfg.lens).rubric.weights
         ideas: list[dict[str, Any]] = []
+        coverage = None
         with self._reading(cfg) as conn:
             if conn:
                 ideas = [self._summary(s, payment_search(conn, s.idea_id))
                          for s in rank_ideas(conn, self.lens(cfg).rubric)]
-        return {"ideas": ideas, "weights": weights, "default_weights": defaults, "max_weight": MAX_WEIGHT}
+                coverage = asdict(comment_coverage(conn))
+        return {"ideas": ideas, "coverage": coverage, "weights": weights, "default_weights": defaults, "max_weight": MAX_WEIGHT}
 
     def idea(self, idea_id: int) -> dict[str, Any]:
         cfg = self.config()

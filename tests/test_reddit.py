@@ -103,7 +103,7 @@ def test_parse_thread_without_post_raises():
 
 def test_read_only_allowlist_has_no_write_or_premium_tools():
     for tool in ("reddit_comment", "reddit_submit", "reddit_vote", "reddit_dm", "reddit_login",
-                 "reddit_monitor_add", "reddit_deep_comment_search", "reddit_post_comments_expanded"):
+                 "reddit_monitor_add", "reddit_deep_comment_search"):
         assert tool not in READ_TOOLS
 
 

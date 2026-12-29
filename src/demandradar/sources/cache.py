@@ -32,15 +32,16 @@ class Cache:
         self.conn = conn
         self.clock = clock
 
-    def get(self, key: str) -> tuple[bool, Any]:
-        """Returns (True, response) on a live hit, else (False, None). Expired rows are misses."""
+    def get(self, key: str, *, any_age: bool = False) -> tuple[bool, Any]:
+        """Returns (True, response) on a live hit, else (False, None). Expired rows are misses
+        unless `any_age` is set."""
         row = self.conn.execute(
             "SELECT response_json, fetched_at, ttl FROM cache WHERE key = ?", (key,)
         ).fetchone()
         if row is None:
             return False, None
         age = (self.clock() - datetime.fromisoformat(row["fetched_at"])).total_seconds()
-        if age >= row["ttl"]:
+        if age >= row["ttl"] and not any_age:
             return False, None
         return True, json.loads(row["response_json"])
 

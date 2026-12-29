@@ -14,7 +14,7 @@ from ..core.db import utcnow
 from ..core.lens import Rubric
 from ..core.models import PaymentStatus
 from ..stages.score import ScoredIdea, rank_ideas
-from .evidence import Quote, idea_evidence, mask, payment_search, place, safe_url
+from .evidence import Quote, comment_coverage, idea_evidence, mask, payment_search, place, safe_url
 
 MAX_QUOTES_PER_SECTION = 12
 TOP_IDEAS = 5
@@ -90,7 +90,7 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
     def count(sql: str) -> int:
         return conn.execute(sql).fetchone()[0]
 
-    threads, comments = count("SELECT COUNT(*) FROM items"), count("SELECT COUNT(*) FROM comments")
+    threads, coverage = count("SELECT COUNT(*) FROM items"), comment_coverage(conn)
     claims, promo = count("SELECT COUNT(*) FROM claims"), count("SELECT COUNT(*) FROM items WHERE flag IS NOT NULL")
     unfinished = [r["key"] for r in conn.execute(
         "SELECT key FROM work_items WHERE stage = 'pipeline' AND status != 'done'"
@@ -99,9 +99,10 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
     lines = [
         "# Demand Radar report", "", f"Generated {(generated_at or utcnow())[:16].replace('T', ' ')} UTC.", "",
         "## Contents", "", "1. [Summary](#summary)", "2. [Ranking](#ranking)", "3. [Ideas](#ideas)",
-        "4. [Final analysis](#final-analysis)", "5. [Evidence index](#evidence-index)", "",
+        "4. [Final analysis](#final-analysis)", "5. [Evidence index](#evidence-index)",
+        "6. [Comments read](#comments-read)", "",
         '<a id="summary"></a>', "", "## Summary", "",
-        f"- {len(ranked)} ideas from {threads} discussions, {comments} comments and {claims} verified quotes.",
+        f"- {len(ranked)} ideas from {threads} discussions, {coverage.read} comments and {claims} verified quotes.",
         f"- Validation: {labels.count('Strong')} strong, {labels.count('Moderate')} moderate,"
         f" {labels.count('Weak')} weak.",
         "- Payment evidence: " + ", ".join(
@@ -120,6 +121,9 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
                      " covers only the rest. Treat the order as a guide to where demand is, not a final ranking.")
     if promo:
         lines.append(f"- {promo} promotional or bot post(s) were used only to identify existing tools.")
+    if coverage.partly:
+        lines.append(f"- **Read {coverage.read} of {coverage.total} comments.** {len(coverage.partly)} discussion(s)"
+                     " are incomplete; see [Comments read](#comments-read).")
     if unfinished:
         lines.append(f"- **Incomplete run:** the latest run did not finish: {', '.join(unfinished)}."
                      " Use Continue in Demand Radar to finish it.")
@@ -156,4 +160,12 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         " JOIN claims c ON c.item_id = i.id GROUP BY i.id ORDER BY i.source, i.community, i.id").fetchall()
     lines += [f"- {link(md(place(r) + ': ' + (r['title'] or 'untitled')), r['url'])}: {r['n']} quote(s)"
               + (" (promotional)" if r["flag"] else "") for r in index] or ["No evidence yet."]
+    lines += ["", '<a id="comments-read"></a>', "", "## Comments read", ""]
+    if coverage.partly:
+        lines += ["The totals are the source's own counts. They include comments that were deleted, removed or"
+                  " filtered, which nobody can read any more.", ""]
+        lines += [f"- {link(md(p.where + ': ' + p.title), p.url)}: read {p.read} of {p.total} comments"
+                  + (f" ({p.hidden} hidden ones could not be loaded)" if p.hidden else "") for p in coverage.partly]
+    else:
+        lines.append("Every comment was read." if coverage.read else "No comments yet.")
     return "\n".join(lines).rstrip() + "\n"

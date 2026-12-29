@@ -1,10 +1,11 @@
 """Stage 2: extract claims from stored items.
 
-One LLM call per item (post plus its comments). Every claim must carry a quote that
+One LLM call per item (post plus its comments), or several when it is too long for one: a long
+discussion is split into parts, never cut. Every claim must carry a quote that
 occurs verbatim in the text it cites; anything else is dropped (invariant 1).
 
-Re-running is free: a unit of work is keyed by (item, exact prompt shown, prompt version),
-so unchanged items are skipped and only failed or changed ones are redone.
+Re-running is free: a unit of work is keyed by (item, exact part shown, prompt version),
+so unchanged parts are skipped and only failed or changed ones are redone.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import hashlib
 import logging
 import sqlite3
 from dataclasses import dataclass
+from typing import Callable
 
 from ..core.budget import BudgetExceeded
 from ..core.db import mark_work
@@ -22,10 +24,11 @@ from ..llm.client import LLM, LLMError
 
 log = logging.getLogger(__name__)
 
-MAX_POST_CHARS = 8_000
-MAX_COMMENT_CHARS = 1_500
-MAX_PROMPT_CHARS = 24_000
-MAX_CLAIMS_PER_ITEM = 12
+MAX_PROMPT_CHARS = 24_000      # per part
+MAX_PIECE_CHARS = 8_000        # a longer post or comment is split
+POST_REMINDER_CHARS = 600      # how much of the post later parts repeat
+PARENT_NOTE_CHARS = 200        # how much of the answered comment is repeated when it is in another part
+MAX_CLAIMS_PER_PART = 40       # keep in step with the extract prompt
 ROLES = ("asker", "commenter", "vendor", "other")
 BUYER_TYPES = tuple(str(b) for b in BuyerType) + ("unknown",)
 
@@ -61,31 +64,86 @@ class ExtractReport:
     stopped_by_budget: bool = False
 
 
-def build_item_prompt(conn: sqlite3.Connection, item_id: int) -> str | None:
-    """The text the model sees for one item, or None if there is nothing to read."""
+def _pieces(text: str) -> list[str]:
+    """The text in pieces of at most MAX_PIECE_CHARS, split at a paragraph, line, sentence or word."""
+    out = []
+    while len(text) > MAX_PIECE_CHARS:
+        for mark in ("\n\n", "\n", ". ", " "):
+            at = text.rfind(mark, MAX_PIECE_CHARS // 2, MAX_PIECE_CHARS)
+            if at > 0:
+                at += len(mark)
+                break
+        else:
+            at = MAX_PIECE_CHARS
+        out.append(text[:at])
+        text = text[at:]
+    return [*out, text]
+
+
+def _in_thread_order(comments: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """Best-scored threads first, each reply right after what it answers."""
+    children: dict[int | None, list[sqlite3.Row]] = {}
+    for c in sorted(comments, key=lambda c: (c["score"] is None, -(c["score"] or 0), c["id"])):
+        children.setdefault(c["parent_id"], []).append(c)
+    out: list[sqlite3.Row] = []
+    stack = children.get(None, [])[::-1]
+    while stack:
+        c = stack.pop()
+        out.append(c)
+        stack.extend(children.get(c["id"], [])[::-1])
+    return out
+
+
+def build_item_prompts(conn: sqlite3.Connection, item_id: int) -> list[str]:
+    """The text the model sees for one item, in as many parts as it takes to show all of it.
+    Empty if there is nothing to read. Only comments by bots are left out."""
     item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if item is None:
-        return None
-    comments = conn.execute(
-        "SELECT id, parent_id, score, body FROM comments WHERE item_id = ? AND flag IS NOT 'bot'"
-        " ORDER BY score IS NULL, score DESC, id",
-        (item_id,),
-    ).fetchall()
+        return []
+    rows = _in_thread_order(conn.execute(
+        "SELECT id, parent_id, score, body, flag FROM comments WHERE item_id = ?", (item_id,)).fetchall())
+    comments = [c for c in rows if c["flag"] != "bot"]
+    bodies = {c["id"]: c["body"] for c in comments}
     title, body = (item["title"] or "").strip(), (item["body"] or "").strip()
     if not title and not body and not comments:
-        return None
+        return []
     where = item["source"] + (f" / {item['community']}" if item["community"] else "")
-    parts = [f"Source: {where}", "", "[title]", title, "", "[post]", body[:MAX_POST_CHARS]]
-    used = sum(len(p) for p in parts)
-    for c in comments:
-        meta = f" (reply to c{c['parent_id']})" if c["parent_id"] else ""
-        meta += f" (score {c['score']})" if c["score"] is not None else ""
-        block = f"[c{c['id']}]{meta}\n{c['body'][:MAX_COMMENT_CHARS]}"
+    head = f"Source: {where}\n\n[title]\n{title}\n\n"
+    first, *more = _pieces(body)
+    reminder = body[:POST_REMINDER_CHARS]
+    parts: list[list[str]] = [[f"{head}[post]\n{first}"]]
+    shown: set[int] = set()            # comments in the current part
+    used = len(parts[0][0])
+
+    def add(make: Callable[[], str]) -> None:
+        nonlocal used
+        block = make()
         if used + len(block) > MAX_PROMPT_CHARS:
-            break
-        parts += ["", block]
-        used += len(block)
-    return "\n".join(parts)
+            label = "[post] (start only)" if len(reminder) < len(body) else "[post]"
+            parts.append([f"{head}{label}\n{reminder}"])
+            shown.clear()
+            used = len(parts[-1][0])
+            block = make()             # what it answers may now be in an earlier part
+        parts[-1].append(block)
+        used += len(block) + 2
+
+    for piece in more:
+        add(lambda: f"[post] (continued)\n{piece}")
+    for c in comments:
+        for n, piece in enumerate(_pieces(c["body"])):
+            def block() -> str:
+                parent = c["parent_id"]
+                meta = " (continued)" if n else ""
+                if parent and not n:
+                    meta += f" (reply to c{parent}"
+                    if parent in bodies and parent not in shown:
+                        meta += f', which said: "{" ".join(bodies[parent].split())[:PARENT_NOTE_CHARS]}"'
+                    meta += ")"
+                meta += f" (score {c['score']})" if c["score"] is not None else ""
+                return f"[c{c['id']}]{meta}\n{piece}"
+            add(block)
+        shown.add(c["id"])
+    return ["\n\n".join(p) for p in parts]
 
 
 def _validate(data: object) -> list[dict]:
@@ -112,7 +170,10 @@ def _is_promotional(conn: sqlite3.Connection, item_id: int, comment_id: int | No
 def _store_claims(conn: sqlite3.Connection, item_id: int, raw_claims: list, version: str) -> tuple[int, int]:
     kept = dropped = 0
     valid_kinds = {str(k) for k in ClaimKind}
-    for raw in raw_claims[:MAX_CLAIMS_PER_ITEM]:
+    if len(raw_claims) > MAX_CLAIMS_PER_PART:
+        dropped = len(raw_claims) - MAX_CLAIMS_PER_PART
+        log.warning("item %s: %d claims over the limit were not kept", item_id, dropped)
+    for raw in raw_claims[:MAX_CLAIMS_PER_PART]:
         if not isinstance(raw, dict):
             dropped += 1
             continue
@@ -133,11 +194,12 @@ def _store_claims(conn: sqlite3.Connection, item_id: int, raw_claims: list, vers
             dropped += 1                      # sellers and bots only count as competitor evidence
             continue
         exists = conn.execute(
-            "SELECT 1 FROM claims WHERE item_id = ? AND comment_id IS ? AND quote = ?",
-            (item_id, comment_id, quote.strip()),
+            "SELECT 1 FROM claims WHERE item_id = ?1 AND comment_id IS ?2 AND (quote = ?3 OR"
+            " (kind = ?4 AND ?3 != '' AND (instr(quote, ?3) OR instr(?3, quote))))",
+            (item_id, comment_id, quote.strip(), kind),
         ).fetchone()
         if exists:
-            continue                          # same claim from an earlier pass; not a loss
+            continue                          # same claim, maybe quoted longer or shorter; not a loss
         buyer = raw.get("buyer_type")
         claim_id = add_claim(
             conn, item_id=item_id, comment_id=comment_id, quote=quote, kind=kind,
@@ -168,29 +230,33 @@ def extract_items(
         item_ids = [r["id"] for r in conn.execute("SELECT id FROM items ORDER BY id")]
     report = ExtractReport()
     for item_id in item_ids:
-        prompt = build_item_prompt(conn, item_id)
-        if prompt is None:
+        prompts = build_item_prompts(conn, item_id)
+        done = failed = 0
+        for prompt in prompts:
+            key = f"{item_id}:{hashlib.sha256(prompt.encode('utf-8')).hexdigest()[:16]}:{version}"
+            if _already_done(conn, key):
+                continue
+            try:
+                response = llm.complete_json(stage="extract", model=model, system=system_prompt,
+                                             prompt=prompt, schema=EXTRACT_SCHEMA)
+                raw_claims = _validate(response.data)
+            except BudgetExceeded:
+                report.stopped_by_budget = True
+                return report
+            except (LLMError, ValueError) as exc:
+                log.warning("extract failed for item %s: %s", item_id, exc)
+                mark_work(conn, run_id, "extract", key, "failed", str(exc)[:500])
+                failed += 1
+                continue
+            kept, dropped = _store_claims(conn, item_id, raw_claims, version)
+            mark_work(conn, run_id, "extract", key, "done", f"kept={kept} dropped={dropped}")
+            done += 1
+            report.claims_kept += kept
+            report.claims_dropped += dropped
+        if failed:
+            report.items_failed += 1           # its other parts are kept and not read again
+        elif done:
+            report.items_done += 1
+        else:
             report.items_skipped += 1
-            continue
-        key = f"{item_id}:{hashlib.sha256(prompt.encode('utf-8')).hexdigest()[:16]}:{version}"
-        if _already_done(conn, key):
-            report.items_skipped += 1
-            continue
-        try:
-            response = llm.complete_json(stage="extract", model=model, system=system_prompt,
-                                         prompt=prompt, schema=EXTRACT_SCHEMA)
-            raw_claims = _validate(response.data)
-        except BudgetExceeded:
-            report.stopped_by_budget = True
-            break
-        except (LLMError, ValueError) as exc:
-            log.warning("extract failed for item %s: %s", item_id, exc)
-            mark_work(conn, run_id, "extract", key, "failed", str(exc)[:500])
-            report.items_failed += 1
-            continue
-        kept, dropped = _store_claims(conn, item_id, raw_claims, version)
-        mark_work(conn, run_id, "extract", key, "done", f"kept={kept} dropped={dropped}")
-        report.items_done += 1
-        report.claims_kept += kept
-        report.claims_dropped += dropped
     return report

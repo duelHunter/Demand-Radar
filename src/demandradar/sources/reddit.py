@@ -1,9 +1,11 @@
 """Reddit source over the Reddit MCP server (`redditapis-mcp`).
 
 Read-only by construction: only the tools in READ_TOOLS can be called, so the server's
-write tools (comment, submit, vote, DM, ...) are unreachable from here. Premium
-multi-read tools (deep comment search, expanded comment trees) are left out on purpose;
-they cost extra per call.
+write tools (comment, submit, vote, DM, ...) are unreachable from here.
+
+A discussion is read with one normal call. Only when Reddit marks replies as hidden ("load more
+comments", "continue this thread") is the expanded read used, which costs about $0.02 per call.
+Comments that are missing without such a mark were removed or filtered; no read returns those.
 
 Response parsing is deliberately tolerant (raw Reddit listings or flattened lists).
 It is tested against fixtures; confirm it against live data with scripts/smoke_reddit.py.
@@ -11,7 +13,9 @@ It is tested against fixtures; confirm it against live data with scripts/smoke_r
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -23,17 +27,25 @@ from .cache import Cache
 from .gateway import Gateway, author_scrubber
 from .mcp_client import ToolCaller
 
+log = logging.getLogger(__name__)
+
 READ_TOOLS = frozenset(
     {
         "reddit_search",
         "reddit_subreddit_posts",
         "reddit_post_comments",
+        "reddit_post_comments_expanded",
         "reddit_subreddit_about",
         "reddit_search_communities",
     }
 )
 
-_DELETED = ("[deleted]", "[removed]")
+# Reply chains can be hundreds deep, and every reply is nested inside the one it answers.
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 20_000))
+
+_DELETED = ("[deleted]", "[removed]", "[ Removed by Reddit ]")
+_MAX_COMMENTS = 500                    # most a normal read returns; asking for more costs nothing extra
+_OLD_LIMIT = 100                       # what earlier versions asked for
 _BASE = "https://www.reddit.com"
 
 
@@ -135,6 +147,19 @@ def parse_search(response: Any) -> SearchResult:
     return SearchResult(items=items, after=after if isinstance(after, str) else None)
 
 
+def _hidden(node: Any) -> int:
+    """How many comments the "load more" and "continue this thread" marks in a response stand for.
+    A "continue" mark carries no count, so it counts as one."""
+    if isinstance(node, list):
+        return sum(_hidden(child) for child in node)
+    if not isinstance(node, dict):
+        return 0
+    d = _unwrap(node)
+    if d.get("kind") == "more":
+        return max(_int(d.get("count")) or 0, len(d.get("children") or []), 1)
+    return sum(_hidden(d[key]) for key in ("comments", "children", "replies", "data") if key in d)
+
+
 def _walk_comments(node: Any, parent: str | None, out: dict[str, CommentData]) -> None:
     if isinstance(node, list):
         for child in node:
@@ -175,7 +200,17 @@ def parse_thread(response: Any) -> Thread:
         raise SourceError("reddit post not found in response")
     comments: dict[str, CommentData] = {}
     _walk_comments(response, None, comments)
-    return Thread(item=parse_post(post), comments=tuple(comments.values()))
+    return Thread(item=parse_post(post), comments=tuple(comments.values()), hidden=_hidden(response))
+
+
+def _expansion(response: Any) -> dict:
+    found = response.get("expansion") if isinstance(response, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _progressed(response: Any) -> bool:
+    e = _expansion(response)
+    return e.get("complete") is True or bool(e.get("comments_added"))
 
 
 # --- the source ---
@@ -233,16 +268,57 @@ class RedditSource(Source):
         )
         return parse_search(response)
 
-    def fetch_thread(self, ref: str, *, limit: int = 100) -> Thread:
+    @staticmethod
+    def _read_params(ref: str, limit: int) -> dict[str, Any]:
         if ref.startswith(("http://", "https://")):
             ident = {"url": ref}
         elif ref.startswith("/"):
             ident = {"permalink": ref}
         else:
             ident = {"post_id": _strip_prefix(ref, "t3_")}
-        response = self.gateway.call(
-            "reddit_post_comments",
-            {**ident, "limit": max(1, min(500, limit)), "sort": "top"},
-            ttl=self.cache_cfg.thread_ttl,
-        )
-        return parse_thread(response)
+        return {**ident, "limit": max(1, min(_MAX_COMMENTS, limit)), "sort": "top"}
+
+    def fetch_thread(self, ref: str, *, limit: int = _MAX_COMMENTS) -> Thread:
+        thread = parse_thread(self.gateway.call("reddit_post_comments", self._read_params(ref, limit),
+                                                ttl=self.cache_cfg.thread_ttl))
+        return self._expand(thread) if thread.hidden else thread
+
+    def recheck(self, ref: str) -> Thread | None:
+        for limit in (_MAX_COMMENTS, _OLD_LIMIT):
+            response = self.gateway.stored("reddit_post_comments", self._read_params(ref, limit))
+            if response is not None:
+                thread = parse_thread(response)
+                return self.fetch_thread(ref) if thread.hidden else thread
+        return None
+
+    def _expand(self, thread: Thread) -> Thread:
+        """Load the hidden replies, one expanded read after another until none are left or a read
+        brings nothing new. A failure keeps what was read and asks for another try later."""
+        comments = {c.external_id: c for c in thread.comments}
+        hidden, retry = thread.hidden, False
+        after: str | None = None
+        seen: set[str] = set()
+        while True:
+            try:
+                response = self.gateway.call(
+                    "reddit_post_comments_expanded",
+                    {"id": thread.item.external_id, "limit": _MAX_COMMENTS, "sort": "top", "after": after},
+                    ttl=self.cache_cfg.thread_ttl, keep=_progressed)
+                _raise_if_error(response, "post_comments_expanded")
+            except SourceError as exc:
+                log.warning("hidden comments of %s could not be loaded: %s", thread.item.external_id, exc)
+                retry = True
+                break
+            _walk_comments(response, None, comments)
+            state = _expansion(response)
+            if state.get("complete") is True:
+                hidden = 0
+                break
+            left = _int(state.get("remaining_more_comments"))
+            hidden = max(1, _hidden(response) if left is None else left)
+            after = response.get("after") if isinstance(response, dict) else None
+            if not isinstance(after, str) or after in seen or not _progressed(response):
+                retry = state.get("stopped_reason") not in (None, "call_cap")
+                break
+            seen.add(after)
+        return Thread(thread.item, tuple(comments.values()), hidden=hidden, retry=retry)

@@ -61,5 +61,7 @@ def save_thread(conn: sqlite3.Connection, thread: Thread) -> int:
     for c in thread.comments:
         parent = ids.get(c.parent_external_id) if c.parent_external_id else None
         conn.execute("UPDATE comments SET parent_id = ? WHERE id = ?", (parent, ids[c.external_id]))
+    conn.execute("UPDATE items SET comments_hidden = ?, comments_retry = ? WHERE id = ?",
+                 (thread.hidden, int(thread.retry), item_id))
     conn.commit()
     return item_id

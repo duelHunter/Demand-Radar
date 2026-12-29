@@ -15,7 +15,7 @@ from .llm.prompts import prompt_version
 from .render.report import render_report
 from .sources.base import Source
 from .stages.cluster import ClusterReport, cluster_claims
-from .stages.collect import collect
+from .stages.collect import collect, top_up, waiting_for_comments
 from .stages.extract import ExtractReport, extract_items
 from .stages.validate import assess_ideas, gather_evidence
 
@@ -46,13 +46,19 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
         results.append(ok)
 
     if source is not None:
+        t = top_up(conn, source, lens)
+        if t.gained:
+            say(f"Loaded {t.gained} hidden comments in {t.completed} stored discussions.")
         say("Collecting discussions...")
         c = collect(conn, llm, source, run_id=run_id, lens=lens, model=cfg.models.collect, limits=cfg.collect)
         say(f"  {c.searches} searches, {c.threads_read} discussions read, {c.failures} failures."
             f" Stopped: {c.stopped_because}.")
         loop = conn.execute("SELECT status FROM work_items WHERE run_id = ? AND stage = 'collect' AND key = 'loop'",
                             (run_id,)).fetchone()
-        finish(loop["status"] == "done" and not c.failures)
+        waiting = waiting_for_comments(conn, source)
+        if waiting:
+            say(f"  Hidden comments of {waiting} discussion(s) could not be loaded. Continue tries again.")
+        finish(loop["status"] == "done" and not (c.failures or t.stopped or waiting))
 
     def extract() -> ExtractReport:
         say("Extracting quotes...")
@@ -84,7 +90,7 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
             + (f" Stopped: {v.stopped_because}." if v.stopped_because else ""))
         # With quotes or groups missing, the best ideas to check may not be known yet, so checking
         # stays open for `resume`. Ideas already checked are not checked again.
-        ok = all(results[-2:]) and not (v.failed or v.stopped_because)
+        ok = all(results[-2:]) and not (v.failed or v.stopped_because or waiting_for_comments(conn, source))
         if v.threads_read or v.waiting:
             # New discussions go through the same quote check and grouping as all other evidence.
             e, g = extract(), cluster()

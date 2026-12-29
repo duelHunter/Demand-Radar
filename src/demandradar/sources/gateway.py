@@ -18,7 +18,7 @@ from .mcp_client import ToolCaller
 Scrubber = Callable[[Any], Any]
 
 
-def author_scrubber(salt: str, keys: Iterable[str] = ("author", "author_fullname")) -> Scrubber:
+def author_scrubber(salt: str, keys: Iterable[str] = ("author", "author_fullname", "fullname")) -> Scrubber:
     """Replace usernames under the given keys with salted hashes, recursively.
 
     Deleted or empty authors become None (they are not a person we can count).
@@ -61,7 +61,13 @@ class Gateway:
         self.scrub = scrub
         self.refresh = refresh  # True = bypass the cache read; still stores the fresh result
 
-    def call(self, tool: str, params: dict[str, Any], *, ttl: int) -> Any:
+    def stored(self, tool: str, params: dict[str, Any]) -> Any:
+        """The last stored response, however old, or None. Never makes a call."""
+        return self.cache.get(make_key(self.source, tool, clean_params(params)), any_age=True)[1]
+
+    def call(self, tool: str, params: dict[str, Any], *, ttl: int,
+             keep: Callable[[Any], bool] | None = None) -> Any:
+        """`keep` decides whether a response is worth caching; a useless one must not block a retry."""
         if tool not in self.allowed:
             raise SourceError(f"tool {tool!r} is not allowed for source {self.source!r} (read-only allowlist)")
         params = clean_params(params)
@@ -77,5 +83,6 @@ class Gateway:
             raise SourceError(f"{self.source}.{tool} failed: {exc}") from exc
         if self.scrub is not None:
             response = self.scrub(response)
-        self.cache.put(key, self.source, tool, params, response, ttl)
+        if keep is None or keep(response):
+            self.cache.put(key, self.source, tool, params, response, ttl)
         return response

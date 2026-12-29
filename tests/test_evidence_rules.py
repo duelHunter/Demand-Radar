@@ -12,7 +12,7 @@ from demandradar.sources.base import CommentData, ItemData, Thread
 from demandradar.sources.flagging import classify, flag_item
 from demandradar.sources.ingest import save_thread
 from demandradar.stages.cluster import cluster_claims, payment_status_from_claims
-from demandradar.stages.extract import build_item_prompt, extract_items
+from demandradar.stages.extract import build_item_prompts, extract_items
 
 RULES = load_lens("lenses", "chrome_extension").ignore
 
@@ -35,7 +35,7 @@ def extract(conn, claims):
 
 def test_demand_in_a_title_only_post_is_kept(conn):
     item = titled(conn, "Is there an extension that exports my tabs?")
-    assert "[title]\nIs there an extension" in build_item_prompt(conn, item)
+    assert "[title]\nIs there an extension" in build_item_prompts(conn, item)[0]
     rep = extract(conn, [raw("title", "Is there an extension that exports my tabs?")])
     assert (rep.claims_kept, rep.claims_dropped) == (1, 0)
 
@@ -76,7 +76,7 @@ def test_flagging_at_ingest_covers_comments_and_bot_accounts(conn):
     flags = {r["external_id"]: r["flag"] for r in conn.execute("SELECT * FROM comments")}
     assert flags == {"c1": "bot", "c2": "vendor", "c3": None}
     assert conn.execute("SELECT flag FROM items").fetchone()[0] is None
-    assert "Read the rules" not in build_item_prompt(conn, item)          # bots are not shown to the model
+    assert "Read the rules" not in build_item_prompts(conn, item)[0]          # bots are not shown to the model
 
 
 def test_vendor_speaker_only_yields_competitor_evidence(conn):

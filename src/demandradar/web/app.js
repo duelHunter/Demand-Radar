@@ -123,6 +123,16 @@ function renderStats() {
   ].map(([name, n]) => h("div", {}, h("dt", {}, name), h("dd", {}, n.toLocaleString()))));
 }
 
+function renderCoverage() {
+  const c = results && results.coverage;
+  $("coverage").hidden = !c || !c.partly.length;
+  if ($("coverage").hidden) return;
+  $("coverage-title").textContent = `Read ${c.read.toLocaleString()} of ${c.total.toLocaleString()} comments. ${plural(c.partly.length, "discussion")} incomplete`;
+  $("coverage-list").replaceChildren(...c.partly.map((d) => h("li", {}, `Read ${d.read} of ${d.total}: `,
+    d.url ? h("a", { href: d.url, target: "_blank", rel: "noopener noreferrer" }, d.title) : d.title,
+    ` (${d.where})` + (d.hidden ? `. ${plural(d.hidden, "hidden comment")} could not be loaded.` : ""))));
+}
+
 // --- ranked ideas ---
 
 const level = (name) => h("span", { class: "level" },
@@ -213,6 +223,7 @@ async function loadResults() {
   if (selected && !results.ideas.some((i) => i.id === selected)) close();
   renderTable();
   renderStats();
+  renderCoverage();
   if (selected) loadDetail();
 }
 
@@ -293,10 +304,13 @@ function openDialog() {
   updateDialog();
   $("dialog").showModal();
 }
+// About 1 in 17 discussions of the first real run had hidden replies; 1 in 10 leaves some room.
+const HIDDEN_SHARE = 0.1, HIDDEN_PRICE = 0.02;
+const expansions = (threads, ideas) => Math.ceil((threads + ideas * state.effort.reads_per_idea) * HIDDEN_SHARE);
 function estimate(threads, ideas) {
   const e = state.effort;
   const rounds = e.max_rounds || Math.ceil(threads / e.reads_per_round) + 2;
-  return Math.max(1, rounds - 1) * e.queries_per_round + threads + ideas * e.calls_per_idea;
+  return Math.max(1, rounds - 1) * e.queries_per_round + threads + ideas * (e.queries_per_idea + e.reads_per_idea);
 }
 function updateDialog() {
   const search = $("start-form").elements.where.value === "search";
@@ -306,7 +320,7 @@ function updateDialog() {
   if (!search && !state.counts.discussions) blockers.push("There are no stored discussions yet.");
   const [threads, ideas] = ["max_threads", "max_ideas"].map((n) => Number($(`l-${n}`).value));
   $("estimate").textContent = search && threads > 0 && ideas >= 0
-    ? `Uses up to about ${estimate(threads, ideas)} Reddit calls. The run finishes in one go unless you stop it or something fails.` : "";
+    ? `Uses up to about ${estimate(threads, ideas)} Reddit calls, plus roughly ${expansions(threads, ideas)} to load hidden replies, at about $${HIDDEN_PRICE.toFixed(2)} each ($${(expansions(threads, ideas) * HIDDEN_PRICE).toFixed(2)}). The run finishes in one go unless you stop it or something fails.` : "";
   $("dialog-error").textContent = blockers.join(" ");
   $("go").disabled = blockers.length > 0;
 }

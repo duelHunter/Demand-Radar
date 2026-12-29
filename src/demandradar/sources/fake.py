@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Callable
 
 from .base import SearchResult, Source, SourceError, Thread
@@ -26,12 +27,12 @@ class FakeSource(Source):
         ]
         return SearchResult(items=tuple(hits[:limit]))
 
-    def fetch_thread(self, ref, *, limit=100):
+    def fetch_thread(self, ref, *, limit=500):
         self.fetch_calls.append(ref)
         thread = self.threads.get(ref)
         if thread is None:
             raise SourceError(f"fake thread {ref!r} not found")
-        return Thread(item=thread.item, comments=thread.comments[:limit])
+        return replace(thread, comments=thread.comments[:limit])
 
 
 class FakeCaller:

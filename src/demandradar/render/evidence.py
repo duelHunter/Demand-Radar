@@ -107,3 +107,36 @@ def payment_search(conn: sqlite3.Connection, idea_id: int) -> str | None:
     result = json.loads(row["result"])
     return (f"{len(result['searches'])} targeted search(es) of {result['source']} and"
             f" {result['threads_read']} more discussion(s) read on {row['created_at'][:10]}")
+
+
+@dataclass(frozen=True)
+class PartlyRead:
+    title: str
+    where: str
+    url: str | None
+    read: int
+    total: int         # Reddit's own count, which includes removed and filtered comments
+    hidden: int        # of the missing ones, those that exist but could not be loaded
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """How many of the comments that sources report were read."""
+
+    read: int
+    total: int
+    partly: tuple[PartlyRead, ...]     # biggest gap first
+
+
+def comment_coverage(conn: sqlite3.Connection) -> Coverage:
+    read = total = 0
+    partly = []
+    for r in conn.execute(
+            "SELECT i.source, i.community, i.title, i.url, i.engagement, i.comments_hidden,"
+            " (SELECT COUNT(*) FROM comments c WHERE c.item_id = i.id) AS n FROM items i ORDER BY i.id"):
+        hidden = r["comments_hidden"] or 0
+        count = max(r["n"] + hidden, r["engagement"] or 0)
+        read, total = read + r["n"], total + count
+        if r["n"] < count:
+            partly.append(PartlyRead(mask(r["title"]) or "untitled", place(r), safe_url(r["url"]), r["n"], count, hidden))
+    return Coverage(read, total, tuple(sorted(partly, key=lambda p: p.read - p.total)))
