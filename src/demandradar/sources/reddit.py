@@ -301,10 +301,11 @@ class RedditSource(Source):
         after: str | None = None
         seen: set[str] = set()
         while True:
+            # A cursor keeps the first call's limit and order; sending them again is refused.
+            how = {"after": after} if after else {"limit": _MAX_COMMENTS, "sort": "top"}
             try:
                 response = self.gateway.call(
-                    "reddit_post_comments_expanded",
-                    {"id": thread.item.external_id, "limit": _MAX_COMMENTS, "sort": "top", "after": after},
+                    "reddit_post_comments_expanded", {"id": thread.item.external_id, **how},
                     ttl=self.cache_cfg.thread_ttl, keep=_progressed)
                 _raise_if_error(response, "post_comments_expanded")
             except SourceError as exc:

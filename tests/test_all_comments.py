@@ -17,6 +17,7 @@ from demandradar.sources.ingest import save_thread
 from demandradar.sources.reddit import RedditSource
 from demandradar.stages.collect import top_up, waiting_for_comments
 from demandradar.stages.extract import build_item_prompts, extract_items
+from conftest import checked
 from test_pipeline import run_all
 
 LENS = load_lens("lenses", "chrome_extension")
@@ -63,6 +64,8 @@ class Reddit:
     def expanded(self, args):
         if self.fail:
             return self.fail
+        if args.get("after") and set(args) != {"id", "after"}:                 # as the real service does
+            return {"error": "limit cannot be combined with after"}
         start = int(args["after"]) if args.get("after") else self.shown
         end = min(len(self.parents), start + self.per_call)
         page = self.page(range(start if args.get("after") else 0, end))
@@ -154,6 +157,8 @@ def test_expansion_that_brings_nothing_new_ends(conn):
 
 
 def one_discussion(prompt):
+    if check := checked(prompt):
+        return check
     if prompt.startswith("ROUND"):
         read = ["T1"] if "\nT1 " in prompt else []
         return {"queries": [] if read else [{"query": "tab", "community": ""}], "read": read, "stop": bool(read)}
@@ -236,17 +241,11 @@ def test_run_stays_open_until_hidden_comments_are_loaded(conn):
     reddit = Reddit(flat(12), shown=10)
     reddit.caller.responses["reddit_search"] = {"posts": [reddit.page([0])["post"]]}
     reddit.fail = ConnectionError("no credit")
-
-    def model(prompt):
-        if prompt.startswith("ROUND"):
-            read = ["T1"] if "\nT1 " in prompt else []
-            return {"queries": [] if read else [{"query": "tab", "community": ""}], "read": read, "stop": bool(read)}
-        return {"claims": []}
-    run_id, ok, said = run_all(conn, FakeLLM(model), reddit.source(conn))
+    run_id, ok, said = run_all(conn, FakeLLM(one_discussion), reddit.source(conn))
     assert not ok and "Continue tries again" in said and "Incomplete run" in render_report(conn, LENS.rubric)
     reddit.fail = None
     calls = len(reddit.caller.calls)
-    _, ok, said = run_all(conn, FakeLLM(model), reddit.source(conn), run_id=run_id)
+    _, ok, said = run_all(conn, FakeLLM(one_discussion), reddit.source(conn), run_id=run_id)
     assert ok and "Loaded 2 hidden comments in 1 stored discussions" in said
     assert reddit.tools()[calls:] == [EXPANDED]                             # finished work is not repeated
 

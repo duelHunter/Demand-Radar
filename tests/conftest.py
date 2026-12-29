@@ -1,6 +1,18 @@
+import re
+
 import pytest
 
 from demandradar.core import db
+
+
+def checked(prompt, sellers=(), label="wtp_direct"):
+    """Plays the model for the two checks, or returns None if the prompt is not one of them."""
+    ids = [int(i) for i in re.findall(r"^\[[PQ](\d+)\]", prompt, re.M)]
+    if prompt.startswith("POSTS"):
+        return {"answers": [{"id": i, "seller": i in sellers} for i in ids]}
+    if prompt.startswith("QUOTES"):
+        return {"answers": [{"id": i, "label": label} for i in ids]}
+    return None
 
 
 @pytest.fixture

@@ -20,7 +20,7 @@ DEMAND = "repeated_demand"
 PAYMENT = "willingness_to_pay"
 PAYMENT_KINDS = (ClaimKind.WTP_DIRECT, ClaimKind.WTP_SPEND, ClaimKind.WTP_MARKET, ClaimKind.WTP_COST)
 MIN_MODERATE = 3   # spec: fewer than 3 independent discussions is always Weak
-PROMPTS = ("collect", "extract", "cluster", "wtp")
+PROMPTS = ("collect", "extract", "cluster", "wtp", "sellers", "payment")
 
 
 @dataclass(frozen=True)

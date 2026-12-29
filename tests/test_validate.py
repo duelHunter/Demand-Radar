@@ -11,6 +11,7 @@ from demandradar.pipeline import run_stages
 from demandradar.render.report import render_report
 from demandradar.sources.base import CommentData, ItemData, SourceError, Thread
 from demandradar.sources.fake import FakeSource
+from conftest import checked
 from demandradar.stages.validate import assess_ideas, gather_evidence
 from demandradar.validators import VALIDATORS, Validator
 
@@ -203,6 +204,8 @@ def test_idea_merged_away_while_waiting(seed, conn):
 # --- through the whole pipeline ---
 
 def full_model(prompt):
+    if check := checked(prompt, label="wtp_spend"):
+        return check
     if prompt.startswith("ROUND"):
         return {"queries": [], "read": [], "stop": True}
     if prompt.startswith("IDEA:"):

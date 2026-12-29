@@ -16,6 +16,7 @@ from .render.report import render_report
 from .sources.base import Source
 from .sources.ingest import MAX_COMMENT_TRIES
 from .stages.cluster import ClusterReport, cluster_claims
+from .stages.check import CheckReport, check_payment, check_sellers
 from .stages.collect import collect, top_up, waiting_for_comments
 from .stages.extract import ExtractReport, extract_items
 from .stages.validate import assess_ideas, gather_evidence
@@ -67,6 +68,10 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
         finish(rest and not waiting, ONLY_COMMENTS if rest else None)
 
     def extract() -> ExtractReport:
+        """Extract, with a check of who wrote each post before it and of payment quotes after it."""
+        checks = CheckReport()
+        say("Checking for posts by sellers...")
+        check_sellers(conn, llm, run_id=run_id, lens=lens, model=cfg.models.validate, report=checks)
         say("Extracting quotes...")
         prompt = lens.prompts["extract"]
         e = extract_items(conn, llm, run_id=run_id, system_prompt=prompt, version=prompt_version(prompt),
@@ -74,6 +79,12 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
         say(f"  {e.items_done} discussions processed, {e.items_skipped} unchanged, {e.items_failed} failed;"
             f" {e.claims_kept} quotes kept, {e.claims_dropped} rejected."
             + (" Stopped early." if e.stopped_by_budget else ""))
+        say("Checking payment quotes...")
+        check_payment(conn, llm, run_id=run_id, lens=lens, model=cfg.models.validate, report=checks)
+        say(f"  {checks.sellers} posts by sellers set aside, {checks.corrected} payment labels corrected,"
+            f" {checks.failed} checks failed.")
+        e.items_failed += checks.failed          # keeps the stage open, so Continue tries again
+        e.stopped_by_budget = e.stopped_by_budget or checks.stopped_by_budget
         return e
 
     def cluster() -> ClusterReport:

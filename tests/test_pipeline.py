@@ -13,6 +13,7 @@ from demandradar.pipeline import run_stages, write_report
 from demandradar.render.report import link, md, render_report
 from demandradar.sources.base import CommentData, ItemData, Thread
 from demandradar.sources.fake import FakeSource
+from conftest import checked
 
 LENS = load_lens("lenses", "chrome_extension")
 
@@ -29,6 +30,8 @@ def threads():
 
 def answer(prompt):
     """Plays the model for every stage, based on what the prompt shows."""
+    if check := checked(prompt):
+        return check
     if prompt.startswith("ROUND"):
         labels = re.findall(r"^(T\d+)", prompt, re.M)
         return {"queries": [] if labels else [{"query": "tab", "community": ""}], "read": labels, "stop": bool(labels)}
@@ -92,7 +95,7 @@ def test_failed_cluster_batch_leaves_no_stale_marker(conn):
 
 def test_budget_stop_is_reported(conn):
     _, ok, said = run_all(conn, FakeLLM(answer, input_tokens=100), FakeSource(threads()),
-                          budget=Budget(max_input_tokens=250))
+                          budget=Budget(max_input_tokens=350))
     assert not ok and "Stopped early" in said
     assert "did not finish: extract, cluster, validate." in render_report(conn, LENS.rubric)
 
