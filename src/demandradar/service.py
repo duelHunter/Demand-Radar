@@ -23,13 +23,14 @@ from .core.budget import Budget
 from .core.config import Config, ConfigError, from_dict
 from .core.lens import Lens, load_lens
 from .llm.client import LLM, ClaudeCodeLLM, LLMError, MeteredLLM, find_claude
-from .pipeline import ONLY_COMMENTS, run_stages, write_report
+from .pipeline import ONLY_COMMENTS, run_focus, run_stages, write_report
 from .render.evidence import comment_coverage, idea_evidence, idea_review, mask, payment_search
 from .render.pdf import PdfError, to_pdf
 from .render.report import render_report
 from .sources.base import Source
 from .sources.mcp_client import McpClient
 from .sources.reddit import RedditSource
+from .stages.focus import begin, focus_of
 from .stages.score import ScoredIdea, rank_ideas
 
 log = logging.getLogger(__name__)
@@ -52,10 +53,11 @@ class UserError(RuntimeError):
 
 @dataclass
 class Job:
-    mode: str                          # "run" or "resume"
+    mode: str                          # "run", "resume" or "idea"
     budget: Budget
     started_at: str = field(default_factory=db.utcnow)
     run_id: int | None = None
+    idea_id: int | None = None         # the idea to research, if the job is about one
     lines: list[str] = field(default_factory=list)
     running: bool = True
     complete: bool = False
@@ -64,7 +66,7 @@ class Job:
 
     def view(self) -> dict[str, Any]:
         b = self.budget
-        return {"mode": self.mode, "started_at": self.started_at, "run_id": self.run_id, "lines": list(self.lines),
+        return {"mode": self.mode, "idea": self.idea_id, "started_at": self.started_at, "run_id": self.run_id, "lines": list(self.lines),
                 "running": self.running, "stopping": self.running and b.stopped, "stopped": b.stopped,
                 "complete": self.complete, "error": self.error,
                 "usage": {"calls": b.mcp_calls, "max_calls": b.max_mcp_calls,
@@ -217,14 +219,15 @@ class Service:
             return None
         stages = conn.execute("SELECT key, status, reason FROM work_items WHERE run_id = ? AND stage = 'pipeline' ORDER BY id",
                               (run["id"],)).fetchall()
-        return {"id": run["id"], "lens": run["lens"], "started_at": run["started_at"],
+        return {"id": run["id"], "lens": run["lens"], "started_at": run["started_at"], "idea": focus_of(conn, run["id"]),
                 "stages": [{"name": s["key"], "status": s["status"]} for s in stages],
                 "unfinished": [s["key"] for s in stages if s["status"] != "done"],
                 "only_comments": {s["reason"] for s in stages if s["status"] != "done"} == {ONLY_COMMENTS}}
 
     # -- jobs --
 
-    def start(self, mode: str, *, collect: bool = True, refresh: bool = False) -> None:
+    def start(self, mode: str, *, collect: bool = True, refresh: bool = False,
+              idea_id: int | None = None) -> None:
         with self._lock:
             if self.job and self.job.running:
                 raise UserError("Research is already running.")
@@ -240,7 +243,16 @@ class Service:
                     raise UserError(f"The last run used lens {run['lens']!r}, but the settings say {cfg.lens!r}.")
                 run_id = run["id"]
                 # Only these stages need Reddit. A run on stored discussions has neither.
-                collect, refresh = bool({"collect", "validate"} & set(run["unfinished"])), False
+                collect, refresh = bool({"collect", "validate", "focus"} & set(run["unfinished"])), False
+                idea_id = run["idea"]
+            elif mode == "idea":
+                with self._reading(cfg) as conn:
+                    if type(idea_id) is not int or conn is None or \
+                            not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone():
+                        raise UserError("That idea no longer exists.")
+                if not self.setup(cfg)["key_set"]:
+                    raise UserError("Enter your Reddit API key first.")
+                collect, refresh = True, False
             elif mode != "run":
                 raise UserError("Unknown action.")
             elif not collect:
@@ -249,7 +261,8 @@ class Service:
                         raise UserError("There are no stored discussions yet.")
             if collect and "reddit" not in cfg.mcp:
                 raise UserError("Reddit is not configured. Add an [mcp.reddit] section to demandradar.toml.")
-            job = Job(mode, Budget.from_config(cfg.budget), run_id=run_id)
+            job = Job(mode, Budget.from_config(cfg.budget), run_id=run_id,
+                      idea_id=idea_id if mode != "run" else None)
             job.thread = threading.Thread(target=self._work, args=(job, cfg, lens, collect, refresh),
                                           name="research", daemon=True)
             self.job = job
@@ -286,8 +299,10 @@ class Service:
             return                   # stopped while connecting; nothing was recorded
         if job.run_id is None:       # a run is recorded only once everything it needs is ready
             job.run_id = db.start_run(conn, cfg.lens, cfg.hash())
-        job.complete = run_stages(conn, MeteredLLM(llm, conn, job.budget), source, cfg, lens, job.run_id,
-                                  job.lines.append)
+            if job.idea_id is not None:
+                begin(conn, job.run_id, job.idea_id)
+        stages = run_stages if job.idea_id is None else run_focus
+        job.complete = stages(conn, MeteredLLM(llm, conn, job.budget), source, cfg, lens, job.run_id, job.lines.append)
         write_report(conn, lens, self.root / cfg.output_dir)
 
     # -- what the interface shows --
@@ -307,7 +322,8 @@ class Service:
                 "effort": {"max_rounds": c.max_rounds, "reads_per_round": c.reads_per_round,
                            "queries_per_round": c.queries_per_round,
                            "queries_per_idea": v.queries_per_idea, "reads_per_idea": v.reads_per_idea,
-                           "calls_per_review": 2 + cfg.review.scorer_runs},
+                           "calls_per_review": 2 + cfg.review.scorer_runs,
+                           "focus_queries": cfg.focus.queries, "focus_reads": cfg.focus.reads},
                 "limits": {name: getattr(getattr(cfg, section), key) for name, (section, key, _, _) in LIMITS.items()}}
 
     @staticmethod

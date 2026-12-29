@@ -27,3 +27,7 @@ reads_per_idea = 4
 
 [review]                    # Claude argues for and against an idea, then scores it
 max_ideas = 10              # ideas to review, best evidence first; about 5 Claude calls each
+
+[focus]                     # the "Research this idea" button
+queries = 6                 # searches
+reads = 10                  # discussions to read

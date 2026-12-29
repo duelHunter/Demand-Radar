@@ -2,7 +2,7 @@
 // Text from discussions is untrusted: it only ever reaches the page as text nodes, never as HTML.
 
 const $ = (id) => document.getElementById(id);
-const STEPS = { collect: "Find discussions", extract: "Extract quotes", cluster: "Group into ideas", validate: "Check payment evidence", review: "Review ideas" };
+const STEPS = { focus: "Find more discussions", collect: "Find discussions", extract: "Extract quotes", cluster: "Group into ideas", validate: "Check payment evidence", review: "Review ideas" };
 const LEVELS = { Strong: 3, Moderate: 2, Weak: 1, proven: 3, likely: 2, unproven: 0 };
 const COLUMNS = [
   { key: "rank", name: "#", num: true, up: true },
@@ -66,7 +66,7 @@ function message(job, run) {
   if (job.error) return job.error;
   if (job.running) return job.stopping ? "Stopping after the current step. This can take a few minutes if Claude is mid-answer." : "";
   if (job.stopped) return "Stopped. Everything found so far is saved, and you can continue later.";
-  if (job.complete) return "Finished.";
+  if (job.complete) return job.idea ? `Finished. ${job.lines.at(-1)}` : "Finished.";
   if (run && run.only_comments) return "Your results are ready. Only some hidden comments could not be loaded. Continue tries again, a few times at most.";
   return run && run.unfinished.length ? "Some work was not finished, because something failed or the app was closed. Continue to pick it up again." : "";
 }
@@ -107,6 +107,7 @@ function renderState() {
     $("log").replaceChildren(...job.lines.map((line) => h("li", {}, line)));
   }
 
+  updateResearch();
   $("empty").hidden = counts.ideas > 0 || running;
   $("results").hidden = !counts.ideas;
   $("stats").hidden = !counts.discussions;
@@ -255,12 +256,24 @@ function review(i) {
     h("p", { class: "hint" }, "Written by Claude from the quotes below." + (i.unsettled ? " Its repeated scores differed a lot on at least one criterion, so treat this score with care." : "")));
 }
 
+function updateResearch() {
+  const button = $("research");
+  if (!button) return;
+  const running = Boolean(state.job && state.job.running), list = missing(state.setup);
+  const e = state.effort, reads = e.focus_queries + e.focus_reads;
+  button.disabled = running || list.length > 0;
+  $("research-hint").textContent = running ? "Wait until the current research has finished." : list.length ? list.join(" ")
+    : `Searches Reddit for more people with this problem, then reviews the idea again. Uses up to about ${reads} Reddit calls, plus $${HIDDEN_PRICE.toFixed(2)} for each discussion with hidden replies, and about 25 Claude calls.`;
+}
+
 function renderDetail(i) {
   const nothing = (i.payment_search ? `None found after ${i.payment_search}.` : "None found, and not searched for specifically yet.")
     + " That is not proof that people will not pay.";
   $("detail").replaceChildren(
     h("header", {}, h("h2", {}, i.title), h("button", { type: "button", onclick: close }, "Close")),
     h("p", {}, i.problem || "No description."),
+    h("div", { class: "research" }, h("button", { type: "button", id: "research", onclick: () => act("/api/start", { mode: "idea", idea: i.id }) }, "Research this idea"),
+      h("p", { class: "hint", id: "research-hint" })),
     h("dl", { class: "facts" },
       h("dt", {}, "Score"), h("dd", {}, `${i.score} of 100${i.provisional ? " (provisional)" : ""}`),
       h("dt", {}, "Validation"), h("dd", {}, level(i.validation)),
@@ -276,6 +289,7 @@ function renderDetail(i) {
     i.evidence.payment.length && i.payment_search ? h("p", { class: "hint" }, `Checked with ${i.payment_search}.`) : "",
     quotes("Existing tools mentioned", i.evidence.tools),
     quotes("Evidence against", i.evidence.against, "None found."));
+  updateResearch();
 }
 
 async function loadDetail() {

@@ -333,3 +333,58 @@ def test_unexpected_error_hides_details(web, monkeypatch):
 def test_second_copy_cannot_take_the_port(web):
     with pytest.raises(OSError):
         Server(web.service, web.server.server_address[1])
+
+
+# --- researching one idea ---
+
+def focused(prompt):
+    if "TASK: SEARCH" in prompt:
+        return {"queries": [{"query": "nothing like it", "community": ""}]}
+    return answer(prompt)
+
+
+def test_research_one_idea(root, monkeypatch):
+    s = make(root, FakeLLM(focused))
+    with pytest.raises(UserError, match="no longer exists"):
+        s.start("idea", idea_id=1)
+    s.start("run")
+    finish(s)
+    idea = s.results()["ideas"][0]["id"]
+    for bad in (None, 99, "1", True):
+        with pytest.raises(UserError, match="no longer exists"):
+            s.start("idea", idea_id=bad)
+    s.start("idea", idea_id=idea)
+    job = finish(s)
+    run = s.state()["run"]
+    assert job.complete and run["id"] == 2 and run["idea"] == idea and run["unfinished"] == []
+    assert [x["name"] for x in run["stages"]] == ["focus", "extract", "cluster", "review"]
+    assert "3 independent discussions now, 3 before" in job.view()["lines"][-1] and job.view()["idea"] == idea
+    monkeypatch.delenv(KEY)
+    with pytest.raises(UserError, match="key"):
+        s.start("idea", idea_id=idea)
+
+
+def test_continue_an_interrupted_idea_run(root):
+    def failing(prompt):
+        if "TASK: SEARCH" in prompt:
+            raise LLMError("busy")
+        return answer(prompt)
+
+    s = make(root, FakeLLM(failing))
+    s.start("run")
+    finish(s)
+    s.start("idea", idea_id=1)
+    assert not finish(s).complete and "focus" in s.state()["run"]["unfinished"]
+    s.open_llm = lambda cfg: FakeLLM(focused)
+    s.start("resume")
+    job = finish(s)
+    assert job.complete and job.run_id == 2 and job.idea_id == 1
+
+
+def test_research_one_idea_over_http(web):
+    web("/api/start", {"mode": "run"})
+    finish(web.service)
+    web.service.open_llm = lambda cfg: FakeLLM(focused)
+    assert web("/api/start", {"mode": "idea", "idea": 99})[0] == 400
+    assert web("/api/start", {"mode": "idea", "idea": 1})[0] == 200
+    assert finish(web.service).complete and web.service.state()["run"]["idea"] == 1

@@ -118,6 +118,8 @@ Version 1 validator, **WTP mining**: gathers existing wtp claims and runs target
 
 For every `unproven` idea with strong demand, the brief suggests the cheapest test to get real payment evidence (interview kit, or a landing page with a fake "buy" button).
 
+**Researching one idea.** From an idea's details the user can ask for more evidence about it (`stages/focus.py`). A model proposes searches for other people with the same problem, code runs them and lists unread discussions up to 3 years old, the model chooses which to read, and the normal extract, cluster and review stages follow. The choice is saved before reading, so Continue reads the same discussions. Discussions that speak against the idea are looked for too.
+
 ### 6.5 Review panel
 | Agent | Job |
 |---|---|

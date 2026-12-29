@@ -86,6 +86,15 @@ class ReviewConfig:
 
 
 @dataclass(frozen=True)
+class FocusConfig:
+    """How much researching one chosen idea may use: about queries + reads source calls."""
+
+    queries: int = 6
+    reads: int = 10
+    max_age_days: int = 3 * 365         # older discussions say little about demand today
+
+
+@dataclass(frozen=True)
 class LLMConfig:
     """Where the `claude` program is. Empty means look on PATH. `~` and wildcards work; the
     newest match wins, so a path inside a versioned folder survives updates."""
@@ -121,6 +130,7 @@ class Config:
     collect: CollectConfig = field(default_factory=CollectConfig)
     validate: ValidateConfig = field(default_factory=ValidateConfig)
     review: ReviewConfig = field(default_factory=ReviewConfig)
+    focus: FocusConfig = field(default_factory=FocusConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     mcp: dict[str, McpConfig] = field(default_factory=dict)  # keyed by source name
 
@@ -146,7 +156,7 @@ def from_dict(data: dict[str, Any]) -> Config:
     kwargs: dict[str, Any] = {}
     for section, cls in (("models", ModelsConfig), ("budget", BudgetConfig), ("cache", CacheConfig),
                          ("collect", CollectConfig), ("validate", ValidateConfig),
-                         ("review", ReviewConfig), ("llm", LLMConfig)):
+                         ("review", ReviewConfig), ("focus", FocusConfig), ("llm", LLMConfig)):
         if section in data:
             kwargs[section] = _build(cls, data.pop(section), section)
     if "mcp" in data:

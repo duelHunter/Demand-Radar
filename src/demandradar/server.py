@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise UserError("Bad request.")
                 service.save_limits(data["limits"])
             service.start(str(data.get("mode")), collect=data.get("collect") is not False,
-                          refresh=data.get("refresh") is True)
+                          refresh=data.get("refresh") is True, idea_id=data.get("idea"))
             self._json(service.state())
         elif self.path == "/api/stop":
             service.stop()

@@ -230,16 +230,20 @@ def _qualifies(idea: ScoredIdea, limits: ReviewConfig) -> bool:
 
 
 def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int, lens: Lens, models: ModelsConfig,
-                 limits: ReviewConfig, say: Callable[[str], None] = lambda _: None) -> ReviewReport:
+                 limits: ReviewConfig, say: Callable[[str], None] = lambda _: None,
+                 only: int | None = None) -> ReviewReport:
     """Review the ideas with the best evidence that have no up-to-date review. Never raises for model
-    or budget problems. Ideas already reviewed in this run count towards its limit."""
+    or budget problems. Ideas already reviewed in this run count towards its limit.
+    `only` reviews that one idea instead, whether or not it would be chosen."""
     report = ReviewReport()
     if not judged_criteria(lens):
         return report
     waiting = []
     for idea in rank_ideas(conn, lens.rubric, judged=False):
-        if _qualifies(idea, limits):
+        if _qualifies(idea, limits) if only is None else idea.idea_id == only:
             brief = build_brief(conn, idea)
+            if not brief.claim_ids:
+                continue             # nothing to argue from
             version = _version(brief, lens, limits.scorer_runs)
             stored = conn.execute("SELECT scorer_version FROM scores WHERE idea_id = ? ORDER BY id DESC LIMIT 1",
                                   (idea.idea_id,)).fetchone()
@@ -247,7 +251,7 @@ def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int, lens: Lens,
                 waiting.append((idea, brief, version))
     done = conn.execute("SELECT COUNT(*) FROM work_items WHERE run_id = ? AND stage = ? AND status = 'done'",
                         (run_id, STAGE)).fetchone()[0]
-    now = waiting[:max(0, limits.max_ideas - done)]
+    now = waiting if only is not None else waiting[:max(0, limits.max_ideas - done)]
     report.left = len(waiting) - len(now)
     failures = 0
     for idea, brief, version in now:
