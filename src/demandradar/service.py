@@ -23,7 +23,7 @@ from .core.budget import Budget
 from .core.config import Config, ConfigError, from_dict
 from .core.lens import Lens, load_lens
 from .llm.client import LLM, ClaudeCodeLLM, LLMError, MeteredLLM, find_claude
-from .pipeline import run_stages, write_report
+from .pipeline import ONLY_COMMENTS, run_stages, write_report
 from .render.evidence import comment_coverage, idea_evidence, mask, payment_search
 from .render.pdf import PdfError, to_pdf
 from .render.report import render_report
@@ -214,11 +214,12 @@ class Service:
         run = conn.execute("SELECT id, lens, started_at FROM runs ORDER BY id DESC LIMIT 1").fetchone()
         if run is None:
             return None
-        stages = conn.execute("SELECT key, status FROM work_items WHERE run_id = ? AND stage = 'pipeline' ORDER BY id",
+        stages = conn.execute("SELECT key, status, reason FROM work_items WHERE run_id = ? AND stage = 'pipeline' ORDER BY id",
                               (run["id"],)).fetchall()
         return {"id": run["id"], "lens": run["lens"], "started_at": run["started_at"],
                 "stages": [{"name": s["key"], "status": s["status"]} for s in stages],
-                "unfinished": [s["key"] for s in stages if s["status"] != "done"]}
+                "unfinished": [s["key"] for s in stages if s["status"] != "done"],
+                "only_comments": {s["reason"] for s in stages if s["status"] != "done"} == {ONLY_COMMENTS}}
 
     # -- jobs --
 

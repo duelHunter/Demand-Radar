@@ -24,7 +24,7 @@ from ..core.lens import IgnoreRules, Lens
 from ..llm.client import LLM, LLMError
 from ..sources.base import ItemData, Source, SourceError
 from ..sources.flagging import classify, flag_item
-from ..sources.ingest import save_thread
+from ..sources.ingest import note_failed_comments, save_thread
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +89,7 @@ class CollectReport:
     threads_read: int = 0
     failures: int = 0
     stopped_because: str = ""
+    problem: str = ""            # why hidden comments could not be loaded
     stopped_by_budget: bool = False
 
 
@@ -163,6 +164,7 @@ class _Collector:
             self._failed(key, exc)
             return
         self.failures_in_a_row = 0
+        self.report.problem = thread.problem or self.report.problem
         flag_item(self.conn, save_thread(self.conn, thread), self.lens.ignore)
         mark_work(self.conn, self.run_id, STAGE, key, "done", f"comments {len(thread.comments)}, hidden {thread.hidden}")
         self.reads_done += 1
@@ -226,11 +228,12 @@ class TopUpReport:
     completed: int = 0           # discussions that gained comments
     gained: int = 0
     stopped: bool = False        # by the user, a cap, or a source that keeps failing
+    problem: str = ""            # why hidden comments could not be loaded
 
 
 def waiting_for_comments(conn: sqlite3.Connection, source: Source) -> int:
     """Discussions whose hidden comments failed to load and should be tried again."""
-    return conn.execute("SELECT COUNT(*) FROM items WHERE source = ? AND comments_retry = 1",
+    return conn.execute("SELECT COUNT(*) FROM items WHERE source = ? AND comments_retry > 0",
                         (source.name,)).fetchone()[0]
 
 
@@ -240,7 +243,7 @@ def top_up(conn: sqlite3.Connection, source: Source, lens: Lens) -> TopUpReport:
     report = TopUpReport()
     failures = 0
     for row in conn.execute("SELECT id, external_id, comments_retry FROM items WHERE source = ?"
-                            " AND (comments_retry = 1 OR comments_hidden IS NULL) ORDER BY id",
+                            " AND (comments_retry > 0 OR comments_hidden IS NULL) ORDER BY id",
                             (source.name,)).fetchall():
         count = "SELECT COUNT(*) FROM comments WHERE item_id = ?"
         before = conn.execute(count, (row["id"],)).fetchone()[0]
@@ -252,13 +255,15 @@ def top_up(conn: sqlite3.Connection, source: Source, lens: Lens) -> TopUpReport:
             break
         except SourceError as exc:
             log.warning("completing %s failed: %s", ref, exc)
-            conn.execute("UPDATE items SET comments_retry = 1 WHERE id = ?", (row["id"],))
+            note_failed_comments(conn, row["id"])
+            report.problem = str(exc)[:200]
             conn.commit()
             thread = None
             failures += 1
         else:
             failures = failures + 1 if thread is not None and thread.retry else 0
         if thread is not None:
+            report.problem = thread.problem or report.problem
             flag_item(conn, save_thread(conn, thread), lens.ignore)
             gained = conn.execute(count, (row["id"],)).fetchone()[0] - before
             report.gained += gained

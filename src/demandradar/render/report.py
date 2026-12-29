@@ -165,7 +165,7 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         lines += ["The totals are the source's own counts. They include comments that were deleted, removed or"
                   " filtered, which nobody can read any more.", ""]
         lines += [f"- {link(md(p.where + ': ' + p.title), p.url)}: read {p.read} of {p.total} comments"
-                  + (f" ({p.hidden} hidden ones could not be loaded)" if p.hidden else "") for p in coverage.partly]
+                  + (f" (at least {p.hidden} hidden could not be loaded)" if p.hidden else "") for p in coverage.partly]
     else:
         lines.append("Every comment was read." if coverage.read else "No comments yet.")
     return "\n".join(lines).rstrip() + "\n"

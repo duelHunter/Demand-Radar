@@ -67,6 +67,7 @@ function message(job, run) {
   if (job.running) return job.stopping ? "Stopping after the current step. This can take a few minutes if Claude is mid-answer." : "";
   if (job.stopped) return "Stopped. Everything found so far is saved, and you can continue later.";
   if (job.complete) return "Finished.";
+  if (run && run.only_comments) return "Your results are ready. Only some hidden comments could not be loaded. Continue tries again, a few times at most.";
   return run && run.unfinished.length ? "Some work was not finished, because something failed or the app was closed. Continue to pick it up again." : "";
 }
 
@@ -74,7 +75,7 @@ function renderState() {
   const { job, run, setup, counts } = state;
   const running = Boolean(job && job.running);
   const unfinished = Boolean(!running && run && run.unfinished.length);
-  $("status").textContent = running ? (job.stopping ? "Stopping…" : "Researching…") : unfinished ? "Last run not finished" : "Ready";
+  $("status").textContent = running ? (job.stopping ? "Stopping…" : "Researching…") : unfinished ? (run.only_comments ? "Ready, some comments missing" : "Last run not finished") : "Ready";
   $("new").hidden = running;
   $("stop").hidden = !running;
   $("stop").disabled = running && job.stopping;
@@ -130,7 +131,7 @@ function renderCoverage() {
   $("coverage-title").textContent = `Read ${c.read.toLocaleString()} of ${c.total.toLocaleString()} comments. ${plural(c.partly.length, "discussion")} incomplete`;
   $("coverage-list").replaceChildren(...c.partly.map((d) => h("li", {}, `Read ${d.read} of ${d.total}: `,
     d.url ? h("a", { href: d.url, target: "_blank", rel: "noopener noreferrer" }, d.title) : d.title,
-    ` (${d.where})` + (d.hidden ? `. ${plural(d.hidden, "hidden comment")} could not be loaded.` : ""))));
+    ` (${d.where})` + (d.hidden ? `. At least ${plural(d.hidden, "hidden comment")} could not be loaded.` : ""))));
 }
 
 // --- ranked ideas ---

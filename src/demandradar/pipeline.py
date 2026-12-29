@@ -14,12 +14,14 @@ from .llm.client import LLM
 from .llm.prompts import prompt_version
 from .render.report import render_report
 from .sources.base import Source
+from .sources.ingest import MAX_COMMENT_TRIES
 from .stages.cluster import ClusterReport, cluster_claims
 from .stages.collect import collect, top_up, waiting_for_comments
 from .stages.extract import ExtractReport, extract_items
 from .stages.validate import assess_ideas, gather_evidence
 
 REPORT_NAME = "demand-radar-report.md"
+ONLY_COMMENTS = "only hidden comments are missing"
 
 
 def write_report(conn: sqlite3.Connection, lens: Lens, output_dir: str | Path) -> Path:
@@ -41,8 +43,8 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
         mark_work(conn, run_id, "pipeline", stage, "pending")
     results: list[bool] = []
 
-    def finish(ok: bool) -> None:
-        mark_work(conn, run_id, "pipeline", stages[len(results)], "done" if ok else "failed")
+    def finish(ok: bool, reason: str | None = None) -> None:
+        mark_work(conn, run_id, "pipeline", stages[len(results)], "done" if ok else "failed", None if ok else reason)
         results.append(ok)
 
     if source is not None:
@@ -57,8 +59,12 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
                             (run_id,)).fetchone()
         waiting = waiting_for_comments(conn, source)
         if waiting:
-            say(f"  Hidden comments of {waiting} discussion(s) could not be loaded. Continue tries again.")
-        finish(loop["status"] == "done" and not (c.failures or t.stopped or waiting))
+            say(f"  Hidden comments of {waiting} discussion(s) could not be loaded. Continue tries again,"
+                f" {MAX_COMMENT_TRIES} times at most.")
+        if t.problem or c.problem:
+            say(f"  Reason: {t.problem or c.problem}")
+        rest = loop["status"] == "done" and not (c.failures or t.stopped)
+        finish(rest and not waiting, ONLY_COMMENTS if rest else None)
 
     def extract() -> ExtractReport:
         say("Extracting quotes...")
@@ -90,12 +96,12 @@ def run_stages(conn: sqlite3.Connection, llm: LLM, source: Source | None, cfg: C
             + (f" Stopped: {v.stopped_because}." if v.stopped_because else ""))
         # With quotes or groups missing, the best ideas to check may not be known yet, so checking
         # stays open for `resume`. Ideas already checked are not checked again.
-        ok = all(results[-2:]) and not (v.failed or v.stopped_because or waiting_for_comments(conn, source))
+        ok = all(results[-2:]) and not (v.failed or v.stopped_because)
         if v.threads_read or v.waiting:
             # New discussions go through the same quote check and grouping as all other evidence.
             e, g = extract(), cluster()
             ok = ok and not (e.items_failed or e.stopped_by_budget or g.batches_failed or g.stopped_by_budget)
             if not (e.stopped_by_budget or g.stopped_by_budget):
                 assess_ideas(conn, run_id=run_id, model=cfg.models.validate)
-        finish(ok)
+        finish(ok and not waiting_for_comments(conn, source), ONLY_COMMENTS if ok else None)
     return all(results)

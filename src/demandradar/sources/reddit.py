@@ -293,9 +293,11 @@ class RedditSource(Source):
 
     def _expand(self, thread: Thread) -> Thread:
         """Load the hidden replies, one expanded read after another until none are left or a read
-        brings nothing new. A failure keeps what was read and asks for another try later."""
+        brings nothing new. A failure keeps what was read and asks for another try later, unless
+        Reddit already said that no comments are left behind the remaining marks."""
         comments = {c.external_id: c for c in thread.comments}
-        hidden, retry = thread.hidden, False
+        hidden, retry, problem = thread.hidden, False, ""
+        left: int | None = None
         after: str | None = None
         seen: set[str] = set()
         while True:
@@ -307,7 +309,7 @@ class RedditSource(Source):
                 _raise_if_error(response, "post_comments_expanded")
             except SourceError as exc:
                 log.warning("hidden comments of %s could not be loaded: %s", thread.item.external_id, exc)
-                retry = True
+                retry, problem = left != 0, str(exc)[:200]
                 break
             _walk_comments(response, None, comments)
             state = _expansion(response)
@@ -318,7 +320,9 @@ class RedditSource(Source):
             hidden = max(1, _hidden(response) if left is None else left)
             after = response.get("after") if isinstance(response, dict) else None
             if not isinstance(after, str) or after in seen or not _progressed(response):
-                retry = state.get("stopped_reason") not in (None, "call_cap")
+                why = state.get("stopped_reason")
+                retry = left != 0 and why not in (None, "call_cap", "budget")
+                problem = f"Reddit returned nothing new ({why or 'no reason given'})"
                 break
             seen.add(after)
-        return Thread(thread.item, tuple(comments.values()), hidden=hidden, retry=retry)
+        return Thread(thread.item, tuple(comments.values()), hidden=hidden, retry=retry, problem=problem)

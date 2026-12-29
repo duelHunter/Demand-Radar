@@ -8,6 +8,7 @@ import pytest
 from demandradar.core.budget import Budget
 from demandradar.core.lens import load_lens
 from demandradar.llm.client import FakeLLM
+from demandradar.pipeline import ONLY_COMMENTS
 from demandradar.render.evidence import comment_coverage
 from demandradar.render.report import render_report
 from demandradar.sources.cache import Cache, make_key
@@ -134,7 +135,7 @@ def test_failed_expansion_keeps_comments_shows_the_gap_and_is_retried(conn, fail
     assert waiting_for_comments(conn, source) == 1
     [gap] = comment_coverage(conn).partly
     assert (gap.read, gap.total, gap.hidden) == (10, 30, 20)
-    assert "read 10 of 30 comments (20 hidden ones could not be loaded)" in render_report(conn, LENS.rubric)
+    assert "read 10 of 30 comments (at least 20 hidden could not be loaded)" in render_report(conn, LENS.rubric)
 
     reddit.fail = None
     done = top_up(conn, source, LENS)
@@ -150,6 +151,51 @@ def test_expansion_that_brings_nothing_new_ends(conn):
     reddit.caller.responses[EXPANDED] = stuck
     thread = reddit.source(conn).fetch_thread("big")
     assert reddit.tools() == [PLAIN, EXPANDED] and (thread.hidden, thread.retry) == (20, False)
+
+
+def one_discussion(prompt):
+    if prompt.startswith("ROUND"):
+        read = ["T1"] if "\nT1 " in prompt else []
+        return {"queries": [] if read else [{"query": "tab", "community": ""}], "read": read, "stop": bool(read)}
+    return {"claims": []}
+
+
+@pytest.mark.parametrize("second", [ConnectionError("bad cursor"), "nothing new"])
+def test_marks_with_no_comments_behind_them_do_not_keep_a_run_open(conn, second):
+    """Seen on a real discussion: 4 marks left, 0 comments counted, and the next read brings nothing."""
+    reddit = Reddit(flat(30), shown=10)
+    reddit.caller.responses["reddit_search"] = {"posts": [reddit.page([0])["post"]]}
+
+    def answer(args):
+        first = not args.get("after")
+        if not first and isinstance(second, Exception):
+            raise second
+        return {**reddit.page(range(20), marks=False), "after": "cursor", "expansion": {
+            "complete": False, "comments_added": 10 if first else 0, "remaining_more_stubs": 4,
+            "remaining_more_comments": 0, "stopped_reason": "budget"}}
+    reddit.caller.responses[EXPANDED] = answer
+    _, ok, _ = run_all(conn, FakeLLM(one_discussion), reddit.source(conn))
+    assert ok and reddit.tools().count(EXPANDED) == 2
+    [gap] = comment_coverage(conn).partly
+    assert (gap.read, gap.total) == (20, 30)                                # the gap is still shown
+
+
+def test_comments_that_never_load_stop_blocking_after_three_tries(conn):
+    reddit = Reddit(flat(30), shown=10)
+    reddit.caller.responses["reddit_search"] = {"posts": [reddit.page([0])["post"]]}
+    reddit.fail = ConnectionError("no credit")
+    source = reddit.source(conn)
+    run_id, ok, _ = run_all(conn, FakeLLM(one_discussion), source)
+    reasons = [r["reason"] for r in conn.execute(
+        "SELECT reason FROM work_items WHERE stage = 'pipeline' AND status = 'failed'")]
+    assert not ok and reasons == [ONLY_COMMENTS] * 2
+    _, ok, said = run_all(conn, FakeLLM(one_discussion), source, run_id=run_id)
+    assert not ok and "no credit" in said                                   # the reason is shown
+    _, ok, _ = run_all(conn, FakeLLM(one_discussion), source, run_id=run_id)
+    assert ok and reddit.tools().count(EXPANDED) == 3
+    assert "read 10 of 30 comments" in render_report(conn, LENS.rubric)
+    top_up(conn, source, LENS)
+    assert reddit.tools().count(EXPANDED) == 3
 
 
 def test_continue_marks_carry_no_count_but_are_followed(conn):

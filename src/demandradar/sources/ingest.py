@@ -38,6 +38,18 @@ def save_item(conn: sqlite3.Connection, item: ItemData) -> int:
     return row["id"]
 
 
+MAX_COMMENT_TRIES = 3
+
+
+def note_failed_comments(conn: sqlite3.Connection, item_id: int) -> None:
+    """Count a failed try at loading hidden comments. `comments_retry` holds the failed tries so far;
+    after the last one it goes back to 0, so a discussion that never loads cannot keep a run open."""
+    conn.execute(
+        "UPDATE items SET comments_hidden = COALESCE(comments_hidden, 1),"
+        " comments_retry = CASE WHEN comments_retry + 1 >= ? THEN 0 ELSE comments_retry + 1 END WHERE id = ?",
+        (MAX_COMMENT_TRIES, item_id))
+
+
 def save_thread(conn: sqlite3.Connection, thread: Thread) -> int:
     """Save an item and its comments, resolving parent links. Returns the item id."""
     item_id = save_item(conn, thread.item)
@@ -61,7 +73,10 @@ def save_thread(conn: sqlite3.Connection, thread: Thread) -> int:
     for c in thread.comments:
         parent = ids.get(c.parent_external_id) if c.parent_external_id else None
         conn.execute("UPDATE comments SET parent_id = ? WHERE id = ?", (parent, ids[c.external_id]))
-    conn.execute("UPDATE items SET comments_hidden = ?, comments_retry = ? WHERE id = ?",
-                 (thread.hidden, int(thread.retry), item_id))
+    conn.execute("UPDATE items SET comments_hidden = ? WHERE id = ?", (thread.hidden, item_id))
+    if thread.retry:
+        note_failed_comments(conn, item_id)
+    else:
+        conn.execute("UPDATE items SET comments_retry = 0 WHERE id = ?", (item_id,))
     conn.commit()
     return item_id

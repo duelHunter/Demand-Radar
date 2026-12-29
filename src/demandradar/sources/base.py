@@ -48,6 +48,7 @@ class Thread:
     comments: tuple[CommentData, ...] = ()
     hidden: int = 0                    # comments known to exist that could not be loaded
     retry: bool = False                # loading them failed, so another try may work
+    problem: str = ""                  # why they could not be loaded
 
 
 class Source(ABC):
