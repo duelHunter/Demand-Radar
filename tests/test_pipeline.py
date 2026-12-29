@@ -66,7 +66,8 @@ def test_end_to_end_offline(conn, tmp_path):
     assert "title only" in text and "[fake / chrome: Is there a tab exporter? 0](https://example.com/0)" in text
     assert "TabTool does tab export" in text and "1 promotional or bot post(s)" in text
     assert "made this quote up" not in text and "some_person" not in text
-    assert "provisional" in text and "Incomplete run" not in text
+    assert "Review panel: 1 of 1 ideas reviewed" in text and "Incomplete run" not in text
+    assert "provisional" not in text and "**The case for.** Worth a look." in text and "- People ask for this. `C" in text
 
 
 def test_rerun_costs_nothing(conn):
@@ -80,7 +81,7 @@ def test_failure_then_resume_completes(conn):
     flaky = FakeLLM(lambda p: LLMError("overloaded") if p.startswith("Source:") and "exporter? 1" in p
                     else answer(p))
     run_id, ok, _ = run_all(conn, flaky, FakeSource(threads()))
-    assert not ok and "did not finish: extract, validate." in render_report(conn, LENS.rubric)
+    assert not ok and "did not finish: extract, validate, review." in render_report(conn, LENS.rubric)
     _, ok, _ = run_all(conn, FakeLLM(answer), FakeSource(threads()), run_id=run_id)
     assert ok and "Incomplete run" not in render_report(conn, LENS.rubric)
 
@@ -97,7 +98,7 @@ def test_budget_stop_is_reported(conn):
     _, ok, said = run_all(conn, FakeLLM(answer, input_tokens=100), FakeSource(threads()),
                           budget=Budget(max_input_tokens=350))
     assert not ok and "Stopped early" in said
-    assert "did not finish: extract, cluster, validate." in render_report(conn, LENS.rubric)
+    assert "did not finish: extract, cluster, validate, review." in render_report(conn, LENS.rubric)
 
 
 def test_empty_database_renders(conn):

@@ -125,7 +125,7 @@ For every `unproven` idea with strong demand, the brief suggests the cheapest te
 | Skeptic | Attacks it: overlapping evidence, vendor posts, missing payment proof, crowded market, things an extension cannot do |
 | Scorer | Scores each rubric criterion with a one-line rationale after reading both arguments |
 
-Rules: all arguments cite claim IDs (invariant 2). Scorer is blind to the idea's current rank and runs 3 times with different seeds; the median is used. If the spread on a criterion exceeds a configured threshold the idea is marked unstable. Models per role are set in config. The panel runs only on ideas passing a cheap demand pre-filter.
+Rules: all arguments cite claim IDs (invariant 2). Scorer is blind to the idea's current rank and runs 3 times, with the order of the two arguments alternating; the median is used. If the spread on a criterion exceeds a configured threshold the idea is marked unsettled. Models per role are set in config. The panel runs only on ideas passing a cheap demand pre-filter: at least 2 independent discussions, or proven payment. They are chosen on evidence alone, best first, up to a limit per run. An answer with a bad or missing citation is redone once, then rejected. A review is repeated only when the idea's evidence or a prompt changes. Reviewed ideas rank before unreviewed ones, whose provisional scores cannot be compared.
 
 ### 6.6 Score
 Plain code. The lens supplies weights (default: severity 20, repeated demand 20, WTP 20, extension suitability 15, market 10, competition 10, MVP feasibility 5). Re-weighting re-ranks without LLM calls.

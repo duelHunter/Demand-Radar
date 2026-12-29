@@ -12,6 +12,12 @@ def checked(prompt, sellers=(), label="wtp_direct"):
         return {"answers": [{"id": i, "seller": i in sellers} for i in ids]}
     if prompt.startswith("QUOTES"):
         return {"answers": [{"id": i, "label": label} for i in ids]}
+    if prompt.startswith("REVIEW: scorer"):
+        return {"scores": [{"criterion": c, "value": 60, "rationale": "Judged."} for c in
+                           ("severity", "extension_suitability", "market", "competition", "mvp_feasibility")]}
+    if prompt.startswith("REVIEW: "):
+        first = int(re.search(r"^C(\d+) \[", prompt, re.M).group(1))
+        return {"points": [{"text": "People ask for this.", "claims": [first]}], "verdict": "Worth a look."}
     return None
 
 

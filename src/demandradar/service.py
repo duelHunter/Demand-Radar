@@ -24,7 +24,7 @@ from .core.config import Config, ConfigError, from_dict
 from .core.lens import Lens, load_lens
 from .llm.client import LLM, ClaudeCodeLLM, LLMError, MeteredLLM, find_claude
 from .pipeline import ONLY_COMMENTS, run_stages, write_report
-from .render.evidence import comment_coverage, idea_evidence, mask, payment_search
+from .render.evidence import comment_coverage, idea_evidence, idea_review, mask, payment_search
 from .render.pdf import PdfError, to_pdf
 from .render.report import render_report
 from .sources.base import Source
@@ -42,6 +42,7 @@ MAX_WEIGHT = 50
 LIMITS = {
     "max_threads": ("collect", "max_threads", 1, 1000),
     "max_ideas": ("validate", "max_ideas", 0, 100),
+    "max_reviews": ("review", "max_ideas", 0, 100),
 }
 
 
@@ -305,14 +306,15 @@ class Service:
                 # For showing roughly how many Reddit calls the chosen limits lead to.
                 "effort": {"max_rounds": c.max_rounds, "reads_per_round": c.reads_per_round,
                            "queries_per_round": c.queries_per_round,
-                           "queries_per_idea": v.queries_per_idea, "reads_per_idea": v.reads_per_idea},
+                           "queries_per_idea": v.queries_per_idea, "reads_per_idea": v.reads_per_idea,
+                           "calls_per_review": 2 + cfg.review.scorer_runs},
                 "limits": {name: getattr(getattr(cfg, section), key) for name, (section, key, _, _) in LIMITS.items()}}
 
     @staticmethod
     def _summary(s: ScoredIdea, checked: str | None) -> dict[str, Any]:
         return {"id": s.idea_id, "title": mask(s.title), "problem": mask(s.problem), "score": s.total,
                 "provisional": s.provisional, "validation": s.validation, "payment": str(s.payment_status),
-                "payment_search": checked, "buyer": s.buyer_type,
+                "payment_search": checked, "buyer": s.buyer_type, "unsettled": bool(s.unsettled),
                 "discussions": s.independence.independent_discussions, "threads": s.independence.threads,
                 "authors": s.independence.authors}
 
@@ -336,7 +338,9 @@ class Service:
                 if conn else None
             if scored is None:
                 raise UserError("That idea no longer exists.")
+            review = idea_review(conn, idea_id)
             return {**self._summary(scored, payment_search(conn, idea_id)),
+                    "review": {name: asdict(side) for name, side in review.items()} if review else None,
                     "criteria": [{**asdict(c), "basis": mask(c.basis)} for c in scored.criteria],
                     "evidence": asdict(idea_evidence(conn, idea_id))}
 

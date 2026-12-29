@@ -25,3 +25,8 @@ wtp_cost = 45
 [validation]
 moderate_from = 3
 strong_from = 6
+
+# The review panel scores each criterion several times. A wider gap than this between the lowest
+# and highest score marks the idea as unsettled.
+[review]
+max_spread = 30

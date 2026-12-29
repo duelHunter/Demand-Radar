@@ -20,7 +20,8 @@ DEMAND = "repeated_demand"
 PAYMENT = "willingness_to_pay"
 PAYMENT_KINDS = (ClaimKind.WTP_DIRECT, ClaimKind.WTP_SPEND, ClaimKind.WTP_MARKET, ClaimKind.WTP_COST)
 MIN_MODERATE = 3   # spec: fewer than 3 independent discussions is always Weak
-PROMPTS = ("collect", "extract", "cluster", "wtp", "sellers", "payment")
+PROMPTS = ("collect", "extract", "cluster", "wtp", "sellers", "payment",
+           "advocate", "skeptic", "scorer")
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class Rubric:
     payment_values: dict[str, float]               # claim kind -> value
     moderate_from: int
     strong_from: int
+    max_spread: float = 30                         # between repeated scores before an idea is unsettled
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ def _strings(value: Any, where: str) -> tuple[str, ...]:
 
 
 def parse_rubric(data: dict[str, Any]) -> Rubric:
-    data = _keys(data, {"weights", "demand", "payment", "validation"}, "rubric")
+    data = _keys(data, {"weights", "demand", "payment", "validation", "review"}, "rubric")
     weights = data["weights"]
     if not isinstance(weights, dict) or not {DEMAND, PAYMENT} <= set(weights):
         raise ConfigError(f"rubric [weights] must include {DEMAND} and {PAYMENT}")
@@ -100,7 +102,8 @@ def parse_rubric(data: dict[str, Any]) -> Rubric:
     moderate, strong = labels["moderate_from"], labels["strong_from"]
     if type(moderate) is not int or type(strong) is not int or not MIN_MODERATE <= moderate < strong:
         raise ConfigError(f"rubric [validation] needs {MIN_MODERATE} <= moderate_from < strong_from")
-    return Rubric(weights, points, payment, moderate, strong)
+    spread = _number(_keys(data["review"], {"max_spread"}, "rubric [review]")["max_spread"], "review max_spread")
+    return Rubric(weights, points, payment, moderate, strong, spread)
 
 
 def parse_ignore_rules(data: dict[str, Any]) -> IgnoreRules:

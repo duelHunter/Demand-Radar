@@ -39,6 +39,7 @@ class ScoredIdea:
     buyer_type: str | None
     independence: Independence
     criteria: tuple[CriterionScore, ...]
+    unsettled: tuple[str, ...] = ()   # criteria on which repeated scores were far apart
 
     @property
     def provisional(self) -> bool:
@@ -74,8 +75,9 @@ def combine(weights: dict[str, float], values: dict[str, float]) -> tuple[float,
     return (with_payment, True) if with_payment > without else (without, False)
 
 
-def _judged(conn: sqlite3.Connection, idea_id: int) -> dict[str, tuple[float, str]]:
-    """Median of the latest scorer version's repeated scores, per criterion."""
+def _judged(conn: sqlite3.Connection, idea_id: int) -> dict[str, tuple[float, str, float, float]]:
+    """Per criterion, from the latest scorer version's repeated scores: the median, the reason given
+    for the score nearest to it, the lowest and the highest."""
     rows = conn.execute(
         "SELECT criterion, value, rationale FROM scores WHERE idea_id = ? AND scorer_version IS"
         " (SELECT scorer_version FROM scores WHERE idea_id = ? ORDER BY id DESC LIMIT 1) ORDER BY id",
@@ -84,20 +86,28 @@ def _judged(conn: sqlite3.Connection, idea_id: int) -> dict[str, tuple[float, st
     grouped: dict[str, list[sqlite3.Row]] = {}
     for r in rows:
         grouped.setdefault(r["criterion"], []).append(r)
-    return {name: (float(median(r["value"] for r in rs)), rs[-1]["rationale"] or "judged by the review panel")
-            for name, rs in grouped.items()}
+    out = {}
+    for name, rs in grouped.items():
+        values = [r["value"] for r in rs]
+        middle = float(median(values))
+        nearest = min(rs, key=lambda r: abs(r["value"] - middle))
+        out[name] = (middle, nearest["rationale"] or "judged by the review panel", min(values), max(values))
+    return out
 
 
-def score_idea(conn: sqlite3.Connection, idea: sqlite3.Row, rubric: Rubric) -> ScoredIdea:
+def score_idea(conn: sqlite3.Connection, idea: sqlite3.Row, rubric: Rubric, *, judged: bool = True) -> ScoredIdea:
     ind = independence(conn, idea["id"])
     n = ind.independent_discussions
     found = {k: v for k, v in rubric.payment_values.items() if k in supporting_kinds(conn, idea["id"])}
-    judged = {k: v for k, v in _judged(conn, idea["id"]).items() if k in rubric.weights}
+    panel = {k: v for k, v in _judged(conn, idea["id"]).items()
+             if k in rubric.weights and k not in (DEMAND, PAYMENT)} if judged else {}    # those two are computed
+    unsettled = tuple(k for k, (_, _, low, high) in panel.items() if high - low > rubric.max_spread)
 
-    values = {name: value for name, (value, _) in judged.items()}
-    values.pop(PAYMENT, None)                  # always computed, never judged
+    values = {name: v[0] for name, v in panel.items()}
     values[DEMAND] = demand_value(rubric, n)
-    basis = {name: why for name, (_, why) in judged.items()}
+    basis = {name: v[1] for name, v in panel.items()}
+    for name in unsettled:
+        basis[name] += f" (Unsettled: repeated scores ranged from {panel[name][2]:g} to {panel[name][3]:g}.)"
     basis[DEMAND] = f"{n} independent discussion{'' if n == 1 else 's'}"
     basis[PAYMENT] = "no payment evidence found; left out, not penalised"
     if found:
@@ -121,11 +131,15 @@ def score_idea(conn: sqlite3.Connection, idea: sqlite3.Row, rubric: Rubric) -> S
                            counted=w > 0 and (payment_counted if name == PAYMENT else name in values))
             for name, w in rubric.weights.items()
         ),
+        unsettled=unsettled,
     )
 
 
-def rank_ideas(conn: sqlite3.Connection, rubric: Rubric) -> list[ScoredIdea]:
-    """Every idea, best first. Ties go to the one with more independent discussions."""
-    ideas = [score_idea(conn, row, rubric) for row in conn.execute("SELECT * FROM ideas ORDER BY id")]
-    return sorted(ideas, key=lambda s: (-s.total, -s.independence.independent_discussions,
+def rank_ideas(conn: sqlite3.Connection, rubric: Rubric, *, judged: bool = True) -> list[ScoredIdea]:
+    """Every idea, best first. Ties go to the one with more independent discussions.
+
+    Reviewed ideas come before provisional ones: a provisional score covers only demand and payment,
+    so it is usually higher and cannot be compared. `judged=False` ranks on evidence alone."""
+    ideas = [score_idea(conn, row, rubric, judged=judged) for row in conn.execute("SELECT * FROM ideas ORDER BY id")]
+    return sorted(ideas, key=lambda s: (s.provisional, -s.total, -s.independence.independent_discussions,
                                         -s.independence.authors, s.idea_id))

@@ -65,6 +65,8 @@ def test_run_then_results_idea_and_report(root):
     assert idea["title"] == "Tab | exporter" and idea["payment"] == "proven" and idea["discussions"] == 3
     full = s.idea(idea["id"])
     assert len(full["evidence"]["demand"]) == 3 and len(full["evidence"]["tools"]) == 1
+    [point] = full["review"]["advocate"]["points"]
+    assert point["claim_ids"][0] in {q["claim_id"] for q in full["evidence"]["demand"]} and not full["provisional"]
     assert "some_person" not in json.dumps(full) and "[user]" in json.dumps(full)
     assert s.report().startswith("# Demand Radar report") and (root / "reports" / "demand-radar-report.md").is_file()
 
@@ -123,7 +125,7 @@ def test_continue_without_reddit_when_the_run_never_used_it(root):
     conn.close()
     s = make(root, FakeLLM(lambda p: LLMError("busy") if p.startswith("EXISTING") else answer(p)))
     s.start("run", collect=False)
-    assert not finish(s).complete and s.state()["run"]["unfinished"] == ["cluster"]
+    assert not finish(s).complete and s.state()["run"]["unfinished"] == ["cluster", "review"]
     again = make(root, source_error=UserError("must not connect"))
     again.start("resume")
     assert finish(again).complete
@@ -139,7 +141,7 @@ def test_payment_check_still_happens_after_an_early_failure(root):
 
     s = make(root, FakeLLM(lambda p: LLMError("busy") if p.startswith("EXISTING") else no_payment(p)))
     s.start("run")
-    assert not finish(s).complete and s.state()["run"]["unfinished"] == ["cluster", "validate"]
+    assert not finish(s).complete and s.state()["run"]["unfinished"] == ["cluster", "validate", "review"]
     again = make(root, FakeLLM(no_payment))
     again.start("resume")
     assert finish(again).complete and "1 targeted search" in again.results()["ideas"][0]["payment_search"]
@@ -176,8 +178,8 @@ def test_stop_blocks_both_kinds_of_calls():
 
 def test_limits_are_saved_and_checked(root):
     s = make(root)
-    s.save_limits({"max_threads": 10, "max_ideas": 0})
-    assert make(root).state()["limits"] == {"max_threads": 10, "max_ideas": 0}
+    s.save_limits({"max_threads": 10, "max_ideas": 0, "max_reviews": 3})
+    assert make(root).state()["limits"] == {"max_threads": 10, "max_ideas": 0, "max_reviews": 3}
     for bad in ({"max_threads": 0}, {"max_mcp_calls": 5}, {"max_threads": "5"}, {"max_ideas": True}, {"db_path": 1}):
         with pytest.raises(UserError):
             s.save_limits(bad)
@@ -197,6 +199,7 @@ def test_own_config_wins_over_example(root):
 
 def test_weights_rerank_persist_and_reset(root):
     s = make(root)
+    s.save_limits({"max_reviews": 0})
     s.start("run")
     finish(s)
     before = s.results()

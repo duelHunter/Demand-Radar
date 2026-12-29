@@ -1,5 +1,5 @@
 """The full Markdown report. Reads only the database; contains no model-written prose beyond
-idea titles, problem statements and score rationales.
+idea titles, problem statements and the review panel's arguments and reasons.
 
 Everything quoted comes from strangers, so it is escaped, and usernames in it are masked.
 """
@@ -14,7 +14,7 @@ from ..core.db import utcnow
 from ..core.lens import Rubric
 from ..core.models import PaymentStatus
 from ..stages.score import ScoredIdea, rank_ideas
-from .evidence import Quote, comment_coverage, idea_evidence, mask, payment_search, place, safe_url
+from .evidence import Quote, Side, comment_coverage, idea_evidence, idea_review, mask, payment_search, place, safe_url
 
 MAX_QUOTES_PER_SECTION = 12
 TOP_IDEAS = 5
@@ -37,13 +37,22 @@ def _quote_line(q: Quote) -> str:
     return f"- \"{md(q.text)}\" ({'; '.join(q.notes)}). {link(md(q.where), q.url)}{when} `C{q.claim_id}`"
 
 
-def _section(title: str, rows: Sequence[Quote], empty: str | None = None) -> list[str]:
+def _section(title: str, rows: Sequence[Quote], empty: str | None = None,
+             cited: frozenset[int] = frozenset()) -> list[str]:
     if not rows:
         return [f"**{title}.** {empty}", ""] if empty else []
+    rows = sorted(rows, key=lambda q: q.claim_id not in cited)      # what the arguments cite is always listed first
     lines = [f"**{title}**", "", *(_quote_line(r) for r in rows[:MAX_QUOTES_PER_SECTION])]
     if len(rows) > MAX_QUOTES_PER_SECTION:
         lines.append(f"- ...and {len(rows) - MAX_QUOTES_PER_SECTION} more in the database.")
     return [*lines, ""]
+
+
+def _argument(title: str, side: Side | None) -> list[str]:
+    if side is None:
+        return []
+    return [f"**{title}.** {md(side.verdict)}", "", *(
+        f"- {md(p.text)}" + "".join(f" `C{c}`" for c in p.claim_ids) for p in side.points), ""]
 
 
 def _score_text(s: ScoredIdea) -> str:
@@ -58,6 +67,8 @@ def _idea(conn: sqlite3.Connection, rank: int, s: ScoredIdea) -> list[str]:
     evidence = idea_evidence(conn, s.idea_id)
     ind = s.independence
     searched = payment_search(conn, s.idea_id)
+    review = idea_review(conn, s.idea_id) or {}
+    cited = frozenset(c for side in review.values() for p in side.points for c in p.claim_ids)
     nothing = f"None found after {searched}." if searched else "None found, and not searched for specifically yet."
     lines = [
         f'<a id="idea-{s.idea_id}"></a>', "", f"### {rank}. {md(s.title)}", "",
@@ -66,12 +77,14 @@ def _idea(conn: sqlite3.Connection, rank: int, s: ScoredIdea) -> list[str]:
         f"**Problem.** {md(s.problem) or 'Not described.'}", "",
         f"**Independence.** {ind.independent_discussions} independent discussion(s): {ind.threads} thread(s),"
         f" {ind.authors} known author(s), {ind.sources} source(s).", "",
+        *_argument("The case for", review.get("advocate")),
+        *_argument("The case against", review.get("skeptic")),
         *_section("Demand evidence", evidence.demand,
-                  "None beyond the payment evidence below."),
-        *_section("Payment evidence", evidence.payment, nothing + " That is not proof that people will not pay."),
+                  "None beyond the payment evidence below.", cited),
+        *_section("Payment evidence", evidence.payment, nothing + " That is not proof that people will not pay.", cited),
         *([f"Checked with {searched}.", ""] if evidence.payment and searched else []),
-        *_section("Existing tools mentioned", evidence.tools),
-        *_section("Evidence against", evidence.against, "None found."),
+        *_section("Existing tools mentioned", evidence.tools, None, cited),
+        *_section("Evidence against", evidence.against, "None found.", cited),
         "**Score breakdown**", "", "| Criterion | Value /100 | Weight | Basis |", "|---|---:|---:|---|",
     ]
     for c in s.criteria:
@@ -108,7 +121,8 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         "- Payment evidence: " + ", ".join(
             f"{sum(s.payment_status == p for s in ranked)} {p}" for p in PaymentStatus)
         + f". Searched for specifically on {sum(payment_search(conn, s.idea_id) is not None for s in ranked)}"
-        f" of {len(ranked)} ideas.", "",
+        f" of {len(ranked)} ideas.",
+        f"- Review panel: {sum(not s.provisional for s in ranked)} of {len(ranked)} ideas reviewed.", "",
         "**How to read this**", "",
         "- Every quote was checked word for word against the stored discussion.",
         "- Validation measures demand only. Weak means fewer than"
@@ -117,8 +131,12 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         "- Scores are judgements from the rubric, not market statistics.",
     ]
     if any(s.provisional for s in ranked):
-        lines.append("- **Scores marked \\* are provisional.** Some criteria have not been judged yet, so the score"
-                     " covers only the rest. Treat the order as a guide to where demand is, not a final ranking.")
+        lines.append("- **Scores marked \\* are provisional.** The review panel has not judged them yet, so the score"
+                     " covers only demand and payment. They are listed after the reviewed ideas and cannot be compared"
+                     " with them.")
+    if any(not s.provisional for s in ranked):
+        lines.append("- **The case for and against** each reviewed idea was written by Claude, and every point names the"
+                     " quotes it rests on, such as `C12`. Claude also scored the criteria that cannot be computed.")
     if promo:
         lines.append(f"- {promo} promotional or bot post(s) were used only to identify existing tools.")
     if coverage.partly:

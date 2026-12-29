@@ -75,7 +75,7 @@
           <thead><tr id="head"></tr></thead>
           <tbody id="rows"></tbody>
         </table>
-        <p id="provisional" class="hint pad" hidden>* Provisional: some criteria have not been judged yet, so the score covers only the rest.</p>
+        <p id="provisional" class="hint pad" hidden>* Provisional: not reviewed yet, so the score covers only demand and payment. These ideas come after the reviewed ones.</p>
       </div>
       <aside id="detail" class="card detail" aria-label="Idea details" tabindex="-1" hidden></aside>
     </div>
@@ -87,15 +87,19 @@
     <h2 id="dialog-title">Start research</h2>
     <fieldset>
       <legend>Where to look</legend>
-      <label class="option"><input type="radio" name="where" value="search" checked><span><b>Search Reddit</b><small>Finds and reads new discussions, then checks payment evidence.</small></span></label>
-      <label class="option"><input type="radio" name="where" value="stored"><span><b>Stored discussions only</b><small>Processes what is already saved. Makes no Reddit calls.</small></span></label>
+      <label class="option"><input type="radio" name="where" value="search" checked><span><b>Search Reddit</b><small>Finds and reads new discussions, checks payment evidence, then reviews the best ideas.</small></span></label>
+      <label class="option"><input type="radio" name="where" value="stored"><span><b>Stored discussions only</b><small>Processes what is already saved, then reviews the best ideas. Makes no Reddit calls.</small></span></label>
     </fieldset>
-    <fieldset id="limits">
+    <fieldset id="review-limit">
       <legend>Limits for each run</legend>
+      <label>Ideas to review <input id="l-max_reviews" type="number" min="0" max="100" required></label>
+    </fieldset>
+    <fieldset id="limits" aria-label="Reddit limits">
       <label>Discussions to read <input id="l-max_threads" type="number" min="1" max="1000" required></label>
       <label>Ideas to check for payment evidence <input id="l-max_ideas" type="number" min="0" max="100" required></label>
       <label class="check"><input id="refresh" type="checkbox"> Ignore saved Reddit responses</label>
     </fieldset>
+    <p id="review-estimate" class="hint"></p>
     <p id="estimate" class="hint"></p>
     <p id="cost" class="hint">Reddit calls may cost money, depending on your API plan. Claude calls count towards your Claude plan.</p>
     <p id="dialog-error" class="error" role="alert"></p>

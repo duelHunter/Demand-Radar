@@ -110,6 +110,32 @@ def payment_search(conn: sqlite3.Connection, idea_id: int) -> str | None:
 
 
 @dataclass(frozen=True)
+class Point:
+    text: str
+    claim_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Side:
+    points: tuple[Point, ...]
+    verdict: str
+
+
+def idea_review(conn: sqlite3.Connection, idea_id: int) -> dict[str, Side] | None:
+    """The panel's arguments by agent, or None if the idea has not been reviewed."""
+    linked = {r["claim_id"] for r in conn.execute("SELECT claim_id FROM idea_claims WHERE idea_id = ?", (idea_id,))}
+    rows = conn.execute("SELECT agent, argument, cited_claim_ids, verdict FROM reviews WHERE idea_id = ? ORDER BY id",
+                        (idea_id,)).fetchall()
+    sides = {}
+    for agent in ("advocate", "skeptic"):
+        mine = [r for r in rows if r["agent"] == agent]
+        if mine:          # a quote may have been removed since, so only existing ones are listed
+            sides[agent] = Side(tuple(Point(mask(r["argument"]), tuple(
+                c for c in json.loads(r["cited_claim_ids"]) if c in linked)) for r in mine), mask(mine[0]["verdict"]))
+    return sides or None
+
+
+@dataclass(frozen=True)
 class PartlyRead:
     title: str
     where: str

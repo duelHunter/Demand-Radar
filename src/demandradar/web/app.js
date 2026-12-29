@@ -2,7 +2,7 @@
 // Text from discussions is untrusted: it only ever reaches the page as text nodes, never as HTML.
 
 const $ = (id) => document.getElementById(id);
-const STEPS = { collect: "Find discussions", extract: "Extract quotes", cluster: "Group into ideas", validate: "Check payment evidence" };
+const STEPS = { collect: "Find discussions", extract: "Extract quotes", cluster: "Group into ideas", validate: "Check payment evidence", review: "Review ideas" };
 const LEVELS = { Strong: 3, Moderate: 2, Weak: 1, proven: 3, likely: 2, unproven: 0 };
 const COLUMNS = [
   { key: "rank", name: "#", num: true, up: true },
@@ -233,11 +233,26 @@ async function loadResults() {
 function quotes(title, list, empty) {
   if (!list.length && !empty) return null;
   return h("section", {}, h("h3", {}, title + (list.length ? ` (${list.length})` : "")),
-    list.length ? h("ul", { class: "quotes" }, list.map((q) => h("li", {},
+    list.length ? h("ul", { class: "quotes" }, list.map((q) => h("li", { id: `q-${q.claim_id}`, tabindex: "-1" },
       h("blockquote", {}, `“${q.text}”`),
       h("p", {}, cap(q.notes.join(", ")) + ". ",
         q.url ? h("a", { href: q.url, target: "_blank", rel: "noopener noreferrer" }, q.where) : q.where,
         q.date ? `, ${q.date}` : "")))) : h("p", { class: "hint" }, empty));
+}
+
+function argument(title, side) {
+  const cite = (id, n) => h("button", { type: "button", class: "cite", "aria-label": `Show quote ${n + 1} for this point`, onclick: () => {
+    const quote = $(`q-${id}`);
+    if (quote) { quote.focus({ preventScroll: true }); quote.scrollIntoView({ block: "center" }); }
+  } }, `quote ${n + 1}`);
+  return h("div", {}, h("h3", {}, title), h("p", {}, side.verdict),
+    h("ul", {}, side.points.map((p) => h("li", {}, p.text, " ", p.claim_ids.map(cite)))));
+}
+function review(i) {
+  if (!i.review) return h("p", { class: "hint" }, "Not reviewed yet. Each run reviews the ideas with the best evidence.");
+  const { advocate, skeptic } = i.review;
+  return h("section", {}, h("div", { class: "sides" }, advocate ? argument("The case for", advocate) : null, skeptic ? argument("The case against", skeptic) : null),
+    h("p", { class: "hint" }, "Written by Claude from the quotes below." + (i.unsettled ? " Its repeated scores differed a lot on at least one criterion, so treat this score with care." : "")));
 }
 
 function renderDetail(i) {
@@ -252,6 +267,7 @@ function renderDetail(i) {
       h("dt", {}, "Payment"), h("dd", {}, level(i.payment)),
       h("dt", {}, "Buyer"), h("dd", {}, i.buyer ? cap(i.buyer) : "Unclear"),
       h("dt", {}, "Independence"), h("dd", {}, `${plural(i.discussions, "independent discussion")}, from ${plural(i.threads, "thread")} and ${plural(i.authors, "known author")}`)),
+    review(i),
     h("section", {}, h("h3", {}, "How the score is made"), h("div", { class: "criteria" }, i.criteria.map((c) => h("div", {},
       h("div", { class: "row" }, h("span", {}, label(c.name)), h("span", { class: "hint" }, `${c.value === null ? "No value" : c.value}, weight ${c.weight}`)),
       c.value === null ? null : meter(c.value), h("p", { class: "hint" }, cap(c.basis)))))),
@@ -320,6 +336,9 @@ function updateDialog() {
   const blockers = search ? missing(state.setup) : missing({ ...state.setup, reddit_configured: true, command_found: true, key_set: true });
   if (!search && !state.counts.discussions) blockers.push("There are no stored discussions yet.");
   const [threads, ideas] = ["max_threads", "max_ideas"].map((n) => Number($(`l-${n}`).value));
+  const reviews = Number($("l-max_reviews").value);
+  $("review-estimate").textContent = reviews > 0
+    ? `Claude argues for and against each idea, then scores it. ${plural(reviews, "review")} take up to about ${reviews * state.effort.calls_per_review} Claude calls. Finished reviews are not repeated unless the evidence changes.` : "No ideas will be reviewed.";
   $("estimate").textContent = search && threads > 0 && ideas >= 0
     ? `Uses up to about ${estimate(threads, ideas)} Reddit calls, plus roughly ${expansions(threads, ideas)} to load hidden replies, at about $${HIDDEN_PRICE.toFixed(2)} each ($${(expansions(threads, ideas) * HIDDEN_PRICE).toFixed(2)}). The run finishes in one go unless you stop it or something fails.` : "";
   $("dialog-error").textContent = blockers.join(" ");
@@ -329,7 +348,7 @@ async function start(event) {
   event.preventDefault();
   const search = $("start-form").elements.where.value === "search";
   const body = { mode: "run", collect: search, refresh: search && $("refresh").checked };
-  if (search) body.limits = Object.fromEntries(Object.keys(state.limits).map((n) => [n, Number($(`l-${n}`).value)]));
+  body.limits = Object.fromEntries((search ? Object.keys(state.limits) : ["max_reviews"]).map((n) => [n, Number($(`l-${n}`).value)]));
   $("go").disabled = true;
   try {
     state = await api("/api/start", body);
