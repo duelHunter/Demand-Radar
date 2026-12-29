@@ -83,6 +83,18 @@ def test_last_round_only_reads(conn):
     assert len(src.search_calls) == 1 and rep.threads_read == 1 and rep.stopped_because == "round limit reached"
 
 
+@pytest.mark.parametrize("wanted", [1, 8, 30, 45])
+def test_every_requested_discussion_can_be_read(conn, wanted):
+    """Rounds follow from the number of discussions, so a higher limit really reads more."""
+    src = FakeSource([thread(n) for n in range(60)])
+    labels = [f"T{n}" for n in range(1, 61)]
+    def model(p):
+        unread = [t for t in labels if f"\n{t} [" in p]
+        return ask([("tab", "")], unread[:8])
+    _, rep = go(conn, FakeLLM(model), src, max_threads=wanted, search_limit=60, max_poor_rounds=99)
+    assert rep.threads_read == wanted and rep.stopped_because == "thread limit reached"
+
+
 def test_known_discussions_are_not_offered_again(conn):
     src = FakeSource([thread(1), thread(2)])
     go(conn, FakeLLM([ask([("tab", "")]), ask(read=["T1"], stop=True)]), src)

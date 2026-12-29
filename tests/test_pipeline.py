@@ -134,7 +134,7 @@ def test_profile_community_is_masked(seed, conn):
 
 def test_example_config_is_valid():
     cfg = load_config("demandradar.example.toml")
-    assert cfg.mcp["reddit"].command == "npx" and cfg.budget.max_mcp_calls == 100
+    assert cfg.mcp["reddit"].command == "npx" and cfg.budget.max_mcp_calls is None
 
 
 def test_find_claude(tmp_path):

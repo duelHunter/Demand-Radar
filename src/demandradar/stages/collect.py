@@ -190,7 +190,7 @@ class _Collector:
 
     def prompt(self, round_no: int, searching: bool) -> str:
         seeds, limits = self.lens.seeds, self.limits
-        lines = [f"ROUND {round_no} of at most {limits.max_rounds}.",
+        lines = [f"ROUND {round_no} of at most {limits.rounds}.",
                  f"You may read up to {min(limits.reads_per_round, self.reads_left)} discussions this round"
                  f" ({self.reads_left} left in this run).",
                  f"You may run up to {limits.queries_per_round} searches this round." if searching
@@ -236,11 +236,11 @@ def collect(conn: sqlite3.Connection, llm: LLM, source: Source, *, run_id: int, 
         if c.finished:
             return end("done", "already finished; retried failed work only")
         poor_rounds = 0
-        for round_no in range(1, limits.max_rounds + 1):
+        for round_no in range(1, limits.rounds + 1):
             if not c.reads_left:
                 return end("done", "thread limit reached")
             # The last round is for reading: new candidates could not be read any more.
-            last = round_no == limits.max_rounds and round_no > 1
+            last = round_no == limits.rounds and round_no > 1
             searching = poor_rounds < limits.max_poor_rounds and not last
             if not searching and not c.unread:
                 return end("done", "searches stopped finding new discussions")

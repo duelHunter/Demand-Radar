@@ -67,7 +67,7 @@ function message(job, run) {
   if (job.running) return job.stopping ? "Stopping after the current step. This can take a few minutes if Claude is mid-answer." : "";
   if (job.stopped) return "Stopped. Everything found so far is saved, and you can continue later.";
   if (job.complete) return "Finished.";
-  return run && run.unfinished.length ? "Some work was not finished, because a limit was reached or something failed. Continue to pick it up again." : "";
+  return run && run.unfinished.length ? "Some work was not finished, because something failed or the app was closed. Continue to pick it up again." : "";
 }
 
 function renderState() {
@@ -293,12 +293,20 @@ function openDialog() {
   updateDialog();
   $("dialog").showModal();
 }
+function estimate(threads, ideas) {
+  const e = state.effort;
+  const rounds = e.max_rounds || Math.ceil(threads / e.reads_per_round) + 2;
+  return Math.max(1, rounds - 1) * e.queries_per_round + threads + ideas * e.calls_per_idea;
+}
 function updateDialog() {
   const search = $("start-form").elements.where.value === "search";
   $("limits").hidden = !search;
   $("limits").disabled = !search;
   const blockers = search ? missing(state.setup) : missing({ ...state.setup, reddit_configured: true, command_found: true, key_set: true });
   if (!search && !state.counts.discussions) blockers.push("There are no stored discussions yet.");
+  const [threads, ideas] = ["max_threads", "max_ideas"].map((n) => Number($(`l-${n}`).value));
+  $("estimate").textContent = search && threads > 0 && ideas >= 0
+    ? `Uses up to about ${estimate(threads, ideas)} Reddit calls. The run finishes in one go unless you stop it or something fails.` : "";
   $("dialog-error").textContent = blockers.join(" ");
   $("go").disabled = blockers.length > 0;
 }
@@ -342,7 +350,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("new").addEventListener("click", openDialog);
   $("cancel").addEventListener("click", () => $("dialog").close());
   $("start-form").addEventListener("submit", start);
-  $("start-form").addEventListener("change", updateDialog);
+  $("start-form").addEventListener("input", updateDialog);
   $("continue").addEventListener("click", () => act("/api/start", { mode: "resume" }));
   $("stop").addEventListener("click", () => act("/api/stop", {}));
   $("download").addEventListener("click", download);

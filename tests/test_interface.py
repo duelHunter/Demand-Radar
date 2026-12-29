@@ -175,12 +175,18 @@ def test_stop_blocks_both_kinds_of_calls():
 
 def test_limits_are_saved_and_checked(root):
     s = make(root)
-    s.save_limits({"max_mcp_calls": 10, "max_ideas": 0})
-    assert make(root).state()["limits"] == {"max_mcp_calls": 10, "max_threads": 40, "max_ideas": 0}
-    for bad in ({"max_mcp_calls": 0}, {"max_threads": "5"}, {"max_ideas": True}, {"db_path": 1}):
+    s.save_limits({"max_threads": 10, "max_ideas": 0})
+    assert make(root).state()["limits"] == {"max_threads": 10, "max_ideas": 0}
+    for bad in ({"max_threads": 0}, {"max_mcp_calls": 5}, {"max_threads": "5"}, {"max_ideas": True}, {"db_path": 1}):
         with pytest.raises(UserError):
             s.save_limits(bad)
-    assert s.config().budget.max_mcp_calls == 10
+    assert s.config().collect.max_threads == 10
+
+
+def test_call_limit_saved_by_an_older_version_is_ignored(root):
+    (root / "demandradar.settings.json").write_text('{"max_mcp_calls": 1, "max_threads": 7}')
+    cfg = make(root).config()
+    assert cfg.budget.max_mcp_calls is None and cfg.collect.max_threads == 7
 
 
 def test_own_config_wins_over_example(root):
@@ -269,8 +275,8 @@ def test_pages_and_security_headers(web):
 
 
 def test_full_flow_over_http(web):
-    status, body, _ = web("/api/start", {"mode": "run", "limits": {"max_mcp_calls": 12}})
-    assert status == 200 and json.loads(body)["limits"]["max_mcp_calls"] == 12
+    status, body, _ = web("/api/start", {"mode": "run", "limits": {"max_threads": 12}})
+    assert status == 200 and json.loads(body)["limits"]["max_threads"] == 12
     finish(web.service)
     ideas = json.loads(web("/api/results")[1])["ideas"]
     assert json.loads(web(f"/api/idea?id={ideas[0]['id']}")[1])["title"] == "Tab | exporter"

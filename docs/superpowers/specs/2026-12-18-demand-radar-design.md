@@ -138,7 +138,7 @@ Rules:
 - **Computed and judged criteria.** Repeated demand and WTP are computed from evidence. The other criteria come from the review panel; until they are judged they are left out in the same way and the score is marked provisional.
 
 ### 6.7 Error handling and budgets
-A failed LLM call or schema mismatch marks the work item `failed` with a reason and the run continues. `resume` re-runs only failed and missing work. Token and MCP-call budgets stop a run cleanly with a partial, usable database.
+A failed LLM call or schema mismatch marks the work item `failed` with a reason and the run continues. `resume` re-runs only failed and missing work. The work in a run is set by two limits, discussions to read and ideas to check; search rounds follow from the first, and the interface shows the Reddit calls to expect. There is no separate call limit, because one could stop a run half way. Optional token and MCP-call caps remain in the config file, off by default; reaching one stops a run cleanly with a partial, usable database.
 
 ## 7. Interface and outputs
 
@@ -196,7 +196,7 @@ Each step is usable on its own.
 
 - Extraction quality depends on prompts. Mitigation: golden test and a small hand-labelled set.
 - Clustering may merge or split ideas wrongly. Mitigation: manual merge and split in the dashboard, stored as overrides.
-- LLM cost on large runs. Mitigation: budgets, pre-filter, input-hash caching.
+- LLM cost on large runs. Mitigation: limits on discussions and ideas, pre-filter, input-hash caching.
 - WTP evidence may stay sparse on public forums. Mitigation: ladder with market proof from outside Reddit, `unproven` is neutral and never filters or penalizes, and the brief suggests a cheap test.
 
 ## 12. Open items for the implementation plan

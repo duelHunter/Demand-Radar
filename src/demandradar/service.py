@@ -39,7 +39,6 @@ MAX_WEIGHT = 50
 
 # Settings the interface may change: name -> (config section, key, lowest, highest).
 LIMITS = {
-    "max_mcp_calls": ("budget", "max_mcp_calls", 1, 5000),
     "max_threads": ("collect", "max_threads", 1, 1000),
     "max_ideas": ("validate", "max_ideas", 0, 100),
 }
@@ -298,7 +297,12 @@ class Service:
                 for name, table in (("discussions", "items"), ("quotes", "claims"), ("ideas", "ideas")):
                     counts[name] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 run = self._latest_run(conn)
+        c, v = cfg.collect, cfg.validate
         return {"job": self.job.view() if self.job else None, "run": run, "counts": counts, "setup": self.setup(cfg),
+                # For showing roughly how many Reddit calls the chosen limits lead to.
+                "effort": {"max_rounds": c.max_rounds, "reads_per_round": c.reads_per_round,
+                           "queries_per_round": c.queries_per_round,
+                           "calls_per_idea": v.queries_per_idea + v.reads_per_idea},
                 "limits": {name: getattr(getattr(cfg, section), key) for name, (section, key, _, _) in LIMITS.items()}}
 
     @staticmethod

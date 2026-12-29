@@ -253,10 +253,7 @@ def test_no_source_means_no_validation(seed, conn):
     assert not work(conn, run_id) and not any(c["stage"] == "validate" for c in llm.calls)
 
 
-def test_example_limits_fit_the_budget():
-    from demandradar.core.config import load_config
-    cfg = load_config("demandradar.example.toml")
-    c, v = cfg.collect, cfg.validate
-    collecting = (c.max_rounds - 1) * c.queries_per_round + c.max_threads
-    assert collecting + v.max_ideas * (v.queries_per_idea + v.reads_per_idea) <= cfg.budget.max_mcp_calls
+def test_example_has_no_cap_that_could_cut_a_run_short():
+    from demandradar.core.config import BudgetConfig, load_config
+    assert load_config("demandradar.example.toml").budget == BudgetConfig(None, None, None)
     assert from_dict({"validate": {"max_ideas": 1}}).validate.max_ideas == 1

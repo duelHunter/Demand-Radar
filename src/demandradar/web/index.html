@@ -86,11 +86,11 @@
     </fieldset>
     <fieldset id="limits">
       <legend>Limits for each run</legend>
-      <label>Reddit calls <input id="l-max_mcp_calls" type="number" min="1" max="5000" required></label>
       <label>Discussions to read <input id="l-max_threads" type="number" min="1" max="1000" required></label>
       <label>Ideas to check for payment evidence <input id="l-max_ideas" type="number" min="0" max="100" required></label>
       <label class="check"><input id="refresh" type="checkbox"> Ignore saved Reddit responses</label>
     </fieldset>
+    <p id="estimate" class="hint"></p>
     <p id="cost" class="hint">Reddit calls may cost money, depending on your API plan. Claude calls count towards your Claude plan.</p>
     <p id="dialog-error" class="error" role="alert"></p>
     <div class="buttons"><button type="button" id="cancel">Cancel</button><button class="primary" id="go">Start</button></div>

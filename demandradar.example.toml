@@ -16,17 +16,11 @@ command = "npx"
 args = ["-y", "redditapis-mcp@latest"]
 env_passthrough = ["REDDITAPIS_KEY"]
 
-[budget]                    # hard caps per run
-max_mcp_calls = 100         # source calls can cost money; cached ones are free
-max_input_tokens = 2_000_000
-max_output_tokens = 400_000
-
-# With these limits collecting uses at most 64 calls and validating 35, so one run fits the budget.
+# These two limits decide how much work a run does, including its Reddit and Claude calls.
 [collect]
-max_rounds = 5
-max_threads = 40
+max_threads = 40            # discussions to read
 
 [validate]                  # extra searches for payment evidence, best-ranked ideas first
-max_ideas = 5
+max_ideas = 5               # ideas to check
 queries_per_idea = 3
 reads_per_idea = 4

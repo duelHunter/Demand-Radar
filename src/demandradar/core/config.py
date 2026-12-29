@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,11 +31,12 @@ class ModelsConfig:
 
 @dataclass(frozen=True)
 class BudgetConfig:
-    """Hard caps per run. None means unlimited."""
+    """Optional hard caps per session. Off by default: how many discussions to read and ideas to
+    check already bounds the work, and a separate cap only cuts a run off half way."""
 
-    max_mcp_calls: int | None = 300
-    max_input_tokens: int | None = 2_000_000
-    max_output_tokens: int | None = 400_000
+    max_mcp_calls: int | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -47,15 +49,20 @@ class CacheConfig:
 
 @dataclass(frozen=True)
 class CollectConfig:
-    """Bounds on the collect loop, on top of the run budget."""
+    """Bounds on the collect loop. `max_threads` is the one to change; the rest follow from it."""
 
-    max_rounds: int = 8
+    max_rounds: int | None = None       # None: as many as reading max_threads needs
     queries_per_round: int = 6
     reads_per_round: int = 8
     max_threads: int = 60               # threads read per run
     search_limit: int = 25              # results per search
     min_new_per_round: int = 3          # fewer new threads than this is a poor round
     max_poor_rounds: int = 2            # stop searching after this many poor rounds in a row
+
+    @property
+    def rounds(self) -> int:
+        """The first round has nothing to read yet, and one is spare for rounds that read less."""
+        return self.max_rounds or math.ceil(self.max_threads / self.reads_per_round) + 2
 
 
 @dataclass(frozen=True)
