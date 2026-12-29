@@ -25,6 +25,7 @@ from .core.lens import Lens, load_lens
 from .llm.client import LLM, ClaudeCodeLLM, LLMError, MeteredLLM, find_claude
 from .pipeline import run_stages, write_report
 from .render.evidence import idea_evidence, mask, payment_search
+from .render.pdf import PdfError, to_pdf
 from .render.report import render_report
 from .sources.base import Source
 from .sources.mcp_client import McpClient
@@ -103,6 +104,7 @@ class Service:
         self.open_llm, self.open_source = open_llm, open_source
         self.job: Job | None = None
         self._lock = threading.Lock()
+        self._pdf_lock = threading.Lock()
 
     # -- configuration --
 
@@ -341,3 +343,11 @@ class Service:
             if conn is None:
                 raise UserError("There are no results yet.")
             return render_report(conn, self.lens(cfg).rubric)
+
+    def report_pdf(self) -> bytes:
+        text = self.report()
+        with self._pdf_lock:         # one browser at a time
+            try:
+                return to_pdf(text)
+            except PdfError as exc:
+                raise UserError(str(exc)) from exc

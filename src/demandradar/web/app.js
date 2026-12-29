@@ -79,7 +79,7 @@ function renderState() {
   $("stop").hidden = !running;
   $("stop").disabled = running && job.stopping;
   $("continue").hidden = !unfinished;
-  $("download").hidden = !counts.ideas;
+  $("download").hidden = $("download-pdf").hidden = !counts.ideas;
 
   const list = missing(setup);
   $("setup").hidden = !list.length;
@@ -324,14 +324,23 @@ async function start(event) {
   } catch (error) { $("dialog-error").textContent = error.message; }
   finally { $("go").disabled = false; }
 }
-async function download() {
+async function download(path, options, name) {
   try {
-    const reply = await fetch("/api/report");
+    const reply = await fetch(path, options);
     if (!reply.ok) throw new Error((await reply.json()).error);
     const url = URL.createObjectURL(await reply.blob());
-    h("a", { href: url, download: "demand-radar-report.md" }).click();
+    h("a", { href: url, download: name }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   } catch (error) { problem(error); }
+}
+
+async function downloadPdf() {
+  const button = $("download-pdf"), text = button.textContent;
+  button.disabled = true;
+  button.textContent = "Making PDF…";
+  await download("/api/report.pdf", { method: "POST", headers: { "Content-Type": "application/json", "X-Demand-Radar": "1" }, body: "{}" }, "demand-radar-report.pdf");
+  button.disabled = false;
+  button.textContent = text;
 }
 
 async function poll() {
@@ -353,7 +362,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("start-form").addEventListener("input", updateDialog);
   $("continue").addEventListener("click", () => act("/api/start", { mode: "resume" }));
   $("stop").addEventListener("click", () => act("/api/stop", {}));
-  $("download").addEventListener("click", download);
+  $("download").addEventListener("click", () => download("/api/report", {}, "demand-radar-report.md"));
+  $("download-pdf").addEventListener("click", downloadPdf);
   $("key-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const key = $("key").value;

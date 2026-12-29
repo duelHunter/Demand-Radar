@@ -14,6 +14,7 @@ from demandradar.core import db
 from demandradar.core.budget import Budget, BudgetExceeded, StopRequested
 from demandradar.core.config import ConfigError
 from demandradar.llm.client import FakeLLM, LLMError
+from demandradar.render.pdf import PdfError
 from demandradar.server import Server
 from demandradar.service import SETTINGS_FILE, Service, UserError
 from demandradar.sources.fake import FakeSource
@@ -285,6 +286,22 @@ def test_full_flow_over_http(web):
     status, body, headers = web("/api/report")
     assert body.startswith(b"# Demand Radar report") and "attachment" in headers["Content-Disposition"]
     assert web("/api/stop", {})[0] == 200
+
+
+def test_pdf_download(web, monkeypatch):
+    assert web("/api/report.pdf", {})[0] == 400                                            # nothing to export yet
+    web("/api/start", {"mode": "run"})
+    finish(web.service)
+    monkeypatch.setattr("demandradar.service.to_pdf", lambda text: b"%PDF " + text[:20].encode())
+    status, body, headers = web("/api/report.pdf", {})
+    assert status == 200 and body == b"%PDF # Demand Radar repor" and headers["Content-Type"] == "application/pdf"
+    assert web("/api/report.pdf")[0] == 404                                                # a plain link cannot start it
+    assert web("/api/report.pdf", {}, headers={"X-Demand-Radar": None})[0] == 403
+    def broken(text):
+        raise PdfError("No browser.")
+    monkeypatch.setattr("demandradar.service.to_pdf", broken)
+    status, body, _ = web("/api/report.pdf", {})
+    assert status == 400 and json.loads(body)["error"] == "No browser."
 
 
 def test_other_sites_are_refused(web):

@@ -146,7 +146,7 @@ A failed LLM call or schema mismatch marks the work item `failed` with a reason 
 
 All renderers read only from the database.
 
-1. **Full report** (Markdown, then PDF via Edge headless; light and dark themes): table of contents, executive summary, ranked ideas, final analysis, evidence index. LLM prose is limited to summaries and must cite claim IDs.
+1. **Full report** (Markdown, and PDF made from the same text by headless Edge or Chrome; a dark PDF theme is not built): table of contents, executive summary, ranked ideas, final analysis, evidence index. LLM prose is limited to summaries and must cite claim IDs.
 2. **Interactive HTML dashboard**: one self-contained file with embedded JSON. Sortable ranking, filters (source, validation strength, score), weight sliders that re-rank live, per-idea evidence drawer with original links and the advocate and skeptic arguments side by side.
 3. **One-page brief per idea**: problem, who, evidence counts including independence, WTP findings, competitors, MVP outline, biggest risk. PDF export.
 4. **MVP spec** (`spec <idea-id>`): Manifest V3 permission plan, architecture sketch, features, monetization and an interview kit. Marked as draft because it goes beyond the evidence.
