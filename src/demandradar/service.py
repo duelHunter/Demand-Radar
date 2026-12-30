@@ -19,17 +19,19 @@ from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterator
 
 from .core import db
-from .core.budget import Budget
+from .core.budget import Budget, BudgetExceeded
 from .core.config import Config, ConfigError, from_dict
 from .core.lens import Lens, load_lens
 from .llm.client import LLM, ClaudeCodeLLM, LLMError, MeteredLLM, find_claude
 from .pipeline import ONLY_COMMENTS, run_focus, run_stages, write_report
+from .render.brief import idea_brief, render_brief
 from .render.evidence import comment_coverage, idea_evidence, idea_review, mask, payment_search
 from .render.pdf import PdfError, to_pdf
 from .render.report import render_report
 from .sources.base import Source
 from .sources.mcp_client import McpClient
 from .sources.reddit import RedditSource
+from .stages.brief import current_version, write_brief
 from .stages.focus import begin, focus_of
 from .stages.score import ScoredIdea, rank_ideas
 
@@ -53,11 +55,11 @@ class UserError(RuntimeError):
 
 @dataclass
 class Job:
-    mode: str                          # "run", "resume" or "idea"
+    mode: str                          # "run", "resume", "idea" or "brief"
     budget: Budget
     started_at: str = field(default_factory=db.utcnow)
     run_id: int | None = None
-    idea_id: int | None = None         # the idea to research, if the job is about one
+    idea_id: int | None = None         # the idea it is about, if it is about one
     lines: list[str] = field(default_factory=list)
     running: bool = True
     complete: bool = False
@@ -245,14 +247,14 @@ class Service:
                 # Only these stages need Reddit. A run on stored discussions has neither.
                 collect, refresh = bool({"collect", "validate", "focus"} & set(run["unfinished"])), False
                 idea_id = run["idea"]
-            elif mode == "idea":
+            elif mode in ("idea", "brief"):
                 with self._reading(cfg) as conn:
                     if type(idea_id) is not int or conn is None or \
                             not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone():
                         raise UserError("That idea no longer exists.")
-                if not self.setup(cfg)["key_set"]:
+                collect, refresh = mode == "idea", False
+                if collect and not self.setup(cfg)["key_set"]:
                     raise UserError("Enter your Reddit API key first.")
-                collect, refresh = True, False
             elif mode != "run":
                 raise UserError("Unknown action.")
             elif not collect:
@@ -277,7 +279,9 @@ class Service:
         try:
             llm = self.open_llm(cfg)
             conn = db.connect(self._db_path(cfg))
-            if collect:
+            if job.mode == "brief":
+                self._write_brief(job, cfg, lens, conn, llm)
+            elif collect:
                 job.lines.append("Connecting to Reddit...")
                 with self.open_source(cfg, conn, job.budget, refresh) as source:
                     self._run(job, cfg, lens, conn, llm, source)
@@ -305,7 +309,28 @@ class Service:
         job.complete = stages(conn, MeteredLLM(llm, conn, job.budget), source, cfg, lens, job.run_id, job.lines.append)
         write_report(conn, lens, self.root / cfg.output_dir)
 
+    def _write_brief(self, job: Job, cfg: Config, lens: Lens, conn: sqlite3.Connection, llm: LLM) -> None:
+        """Not recorded as a run, so an unfinished run can still be continued afterwards."""
+        idea = self._find(conn, lens, job.idea_id)[1]
+        job.lines.append("Writing the brief...")
+        try:
+            written = write_brief(conn, MeteredLLM(llm, conn, job.budget), idea, lens=lens, model=cfg.models.brief)
+        except BudgetExceeded as exc:
+            raise UserError("Stopped before the brief was written.") from exc
+        except ValueError as exc:
+            raise UserError(f"The brief could not be written: {exc}. Try again.") from exc
+        job.lines.append(f"The brief for \"{mask(idea.title)}\" is {'ready' if written else 'already up to date'}.")
+        job.complete = True
+
     # -- what the interface shows --
+
+    @staticmethod
+    def _find(conn: sqlite3.Connection | None, lens: Lens, idea_id: Any) -> tuple[int, ScoredIdea]:
+        """An idea and its rank."""
+        for rank, scored in enumerate(rank_ideas(conn, lens.rubric) if conn else (), 1):
+            if scored.idea_id == idea_id:
+                return rank, scored
+        raise UserError("That idea no longer exists.")
 
     def state(self) -> dict[str, Any]:
         cfg = self.config()
@@ -349,14 +374,15 @@ class Service:
 
     def idea(self, idea_id: int) -> dict[str, Any]:
         cfg = self.config()
+        lens = self.lens(cfg)
         with self._reading(cfg) as conn:
-            scored = next((s for s in rank_ideas(conn, self.lens(cfg).rubric) if s.idea_id == idea_id), None) \
-                if conn else None
-            if scored is None:
-                raise UserError("That idea no longer exists.")
-            review = idea_review(conn, idea_id)
+            scored = self._find(conn, lens, idea_id)[1]
+            review, brief = idea_review(conn, idea_id), idea_brief(conn, idea_id)
+            if brief:
+                brief["current"] = brief.pop("version") == current_version(conn, scored, lens)
             return {**self._summary(scored, payment_search(conn, idea_id)),
                     "review": {name: asdict(side) for name, side in review.items()} if review else None,
+                    "brief": brief,
                     "criteria": [{**asdict(c), "basis": mask(c.basis)} for c in scored.criteria],
                     "evidence": asdict(idea_evidence(conn, idea_id))}
 
@@ -368,9 +394,21 @@ class Service:
             return render_report(conn, self.lens(cfg).rubric)
 
     def report_pdf(self) -> bytes:
-        text = self.report()
+        return self._pdf(self.report())
+
+    def brief_pdf(self, idea_id: Any) -> bytes:
+        cfg = self.config()
+        with self._reading(cfg) as conn:
+            rank, idea = self._find(conn, self.lens(cfg), idea_id)
+            brief = idea_brief(conn, idea.idea_id)
+            if brief is None:
+                raise UserError("This idea has no brief yet.")
+            text = render_brief(conn, idea, rank, brief)
+        return self._pdf(text, title="Demand Radar brief", one_page=True)
+
+    def _pdf(self, text: str, **options: Any) -> bytes:
         with self._pdf_lock:         # one browser at a time
             try:
-                return to_pdf(text)
+                return to_pdf(text, **options)
             except PdfError as exc:
                 raise UserError(str(exc)) from exc

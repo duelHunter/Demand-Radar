@@ -21,7 +21,7 @@ def test_migration_creates_all_tables(conn):
 def test_migrate_is_idempotent(conn):
     assert db.migrate(conn) == []
     versions = [r["version"] for r in conn.execute("SELECT version FROM schema_migrations")]
-    assert versions == [1, 2, 3, 4]
+    assert versions == [1, 2, 3, 4, 5]
 
 
 def test_file_database_persists(tmp_path):

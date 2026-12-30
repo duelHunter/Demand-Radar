@@ -145,6 +145,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/report.pdf":     # starts a program, so other sites must not reach it
             self._send(200, service.report_pdf(), "application/pdf",
                        {"Content-Disposition": 'attachment; filename="demand-radar-report.pdf"'})
+        elif self.path == "/api/brief.pdf":
+            self._send(200, service.brief_pdf(data.get("idea")), "application/pdf",
+                       {"Content-Disposition": 'attachment; filename="demand-radar-brief.pdf"'})
         elif self.path == "/api/key":
             service.set_key(str(data.get("key") or ""))
             self._json(service.state())

@@ -26,7 +26,7 @@ function h(tag, props = {}, ...children) {
     else if (k === "class") el.className = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined));
+  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined));
   return el;
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -241,11 +241,13 @@ function quotes(title, list, empty) {
         q.date ? `, ${q.date}` : "")))) : h("p", { class: "hint" }, empty));
 }
 
-function argument(title, side) {
-  const cite = (id, n) => h("button", { type: "button", class: "cite", "aria-label": `Show quote ${n + 1} for this point`, onclick: () => {
+function cite(id, n) {
+  return h("button", { type: "button", class: "cite", "aria-label": `Show quote ${n + 1} for this point`, onclick: () => {
     const quote = $(`q-${id}`);
     if (quote) { quote.focus({ preventScroll: true }); quote.scrollIntoView({ block: "center" }); }
   } }, `quote ${n + 1}`);
+}
+function argument(title, side) {
   return h("div", {}, h("h3", {}, title), h("p", {}, side.verdict),
     h("ul", {}, side.points.map((p) => h("li", {}, p.text, " ", p.claim_ids.map(cite)))));
 }
@@ -256,10 +258,33 @@ function review(i) {
     h("p", { class: "hint" }, "Written by Claude from the quotes below." + (i.unsettled ? " Its repeated scores differed a lot on at least one criterion, so treat this score with care." : "")));
 }
 
+function brief(i) {
+  const b = i.brief;
+  if (!b) return null;
+  const said = (part) => [part.text, " ", part.claims.map(cite)];
+  const row = (title, ...content) => [h("dt", {}, title), h("dd", {}, ...content)];
+  return h("section", { class: "brief" }, h("h3", {}, "One-page brief"),
+    b.current ? null : h("p", { class: "hint" }, "The evidence or the review has changed since this was written. Update it to include that."),
+    h("dl", {},
+      row("Problem", said(b.problem)), row("Who has it", said(b.who)),
+      b.competitors.length ? row("Existing tools", h("ul", {}, b.competitors.map((c) => h("li", {}, h("strong", {}, `${c.name}: `), said(c))))) : null,
+      row("First version", h("ol", {}, b.first_version.map((f) => h("li", {}, said(f))))),
+      b.leave_out.length ? row("Leave out at first", h("ul", {}, b.leave_out.map((x) => h("li", {}, x)))) : null,
+      row("Biggest risk", said(b.risk)),
+      row("Test whether people will pay", b.payment_test.steps), row("Build it if", b.payment_test.pass_mark)),
+    h("button", { type: "button", id: "brief-pdf", onclick: (event) => downloadPdf(event.currentTarget, "/api/brief.pdf", { idea: i.id }, `demand-radar-brief-${i.id}.pdf`) }, "Download brief as PDF"),
+    h("p", { class: "hint" }, `Written by Claude on ${b.created}. The first version, the test and its pass mark are suggestions, not findings.`));
+}
+
 function updateResearch() {
   const button = $("research");
   if (!button) return;
   const running = Boolean(state.job && state.job.running), list = missing(state.setup);
+  const write = $("write-brief");
+  if (write) {
+    write.disabled = running || !state.setup.claude;
+    $("brief-hint").textContent = "Problem, evidence, competitors, first version, biggest risk and a cheap payment test. Uses 1 or 2 Claude calls and no Reddit calls.";
+  }
   const e = state.effort, reads = e.focus_queries + e.focus_reads;
   button.disabled = running || list.length > 0;
   $("research-hint").textContent = running ? "Wait until the current research has finished." : list.length ? list.join(" ")
@@ -273,13 +298,16 @@ function renderDetail(i) {
     h("header", {}, h("h2", {}, i.title), h("button", { type: "button", onclick: close }, "Close")),
     h("p", {}, i.problem || "No description."),
     h("div", { class: "research" }, h("button", { type: "button", id: "research", onclick: () => act("/api/start", { mode: "idea", idea: i.id }) }, "Research this idea"),
-      h("p", { class: "hint", id: "research-hint" })),
+      h("p", { class: "hint", id: "research-hint" }),
+      i.brief && i.brief.current ? null : [h("button", { type: "button", id: "write-brief", onclick: () => act("/api/start", { mode: "brief", idea: i.id }) }, i.brief ? "Update the brief" : "Write a one-page brief"),
+        h("p", { class: "hint", id: "brief-hint" })]),
     h("dl", { class: "facts" },
       h("dt", {}, "Score"), h("dd", {}, `${i.score} of 100${i.provisional ? " (provisional)" : ""}`),
       h("dt", {}, "Validation"), h("dd", {}, level(i.validation)),
       h("dt", {}, "Payment"), h("dd", {}, level(i.payment)),
       h("dt", {}, "Buyer"), h("dd", {}, i.buyer ? cap(i.buyer) : "Unclear"),
       h("dt", {}, "Independence"), h("dd", {}, `${plural(i.discussions, "independent discussion")}, from ${plural(i.threads, "thread")} and ${plural(i.authors, "known author")}`)),
+    brief(i),
     review(i),
     h("section", {}, h("h3", {}, "How the score is made"), h("div", { class: "criteria" }, i.criteria.map((c) => h("div", {},
       h("div", { class: "row" }, h("span", {}, label(c.name)), h("span", { class: "hint" }, `${c.value === null ? "No value" : c.value}, weight ${c.weight}`)),
@@ -382,11 +410,11 @@ async function download(path, options, name) {
   } catch (error) { problem(error); }
 }
 
-async function downloadPdf() {
-  const button = $("download-pdf"), text = button.textContent;
+async function downloadPdf(button, path, body, name) {
+  const text = button.textContent;
   button.disabled = true;
   button.textContent = "Making PDF…";
-  await download("/api/report.pdf", { method: "POST", headers: { "Content-Type": "application/json", "X-Demand-Radar": "1" }, body: "{}" }, "demand-radar-report.pdf");
+  await download(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Demand-Radar": "1" }, body: JSON.stringify(body) }, name);
   button.disabled = false;
   button.textContent = text;
 }
@@ -411,7 +439,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("continue").addEventListener("click", () => act("/api/start", { mode: "resume" }));
   $("stop").addEventListener("click", () => act("/api/stop", {}));
   $("download").addEventListener("click", () => download("/api/report", {}, "demand-radar-report.md"));
-  $("download-pdf").addEventListener("click", downloadPdf);
+  $("download-pdf").addEventListener("click", (event) => downloadPdf(event.currentTarget, "/api/report.pdf", {}, "demand-radar-report.pdf"));
   $("key-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const key = $("key").value;

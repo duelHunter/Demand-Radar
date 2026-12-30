@@ -27,6 +27,7 @@ class ModelsConfig:
     advocate: str = "claude-sonnet-5-5"
     skeptic: str = "claude-sonnet-5-5"
     scorer: str = "claude-sonnet-5-5"
+    brief: str = "claude-sonnet-5-5"
 
 
 @dataclass(frozen=True)

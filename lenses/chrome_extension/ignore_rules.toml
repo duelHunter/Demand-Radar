@@ -4,6 +4,8 @@
 
 vendor_title = [
   '''^\W*(i|we)(['’]ve| have)?( just)? (built|made|created|developed|launched|released|shipped)\b.{0,80}\b(extension|app|tool|plugin|add-?on|saas|software|platform)\b''',
+  '''\bmy (first|second|third|latest|own) ((chrome|browser|firefox|web) )?(extension|add-?on|plugin|saas)\b''',
+  '''^\W*i\b.{0,60}\band (shipped|launched|released) (a|an|my)\b.{0,60}\b(extension|app|tool|plugin|add-?on|saas)\b''',
   '''^\W*(introducing|show (hn|reddit)|launching)\b''',
   '''\[(self[- ]?promo(tion)?|promo|ad|launch)\]''',
 ]

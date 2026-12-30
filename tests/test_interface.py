@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import threading
 import urllib.error
@@ -388,3 +389,40 @@ def test_research_one_idea_over_http(web):
     assert web("/api/start", {"mode": "idea", "idea": 99})[0] == 400
     assert web("/api/start", {"mode": "idea", "idea": 1})[0] == 200
     assert finish(web.service).complete and web.service.state()["run"]["idea"] == 1
+
+
+# --- briefs ---
+
+def briefing(prompt):
+    if not prompt.startswith("BRIEF"):
+        return answer(prompt)
+    first = int(re.search(r"^C(\d+) \[", prompt, re.M).group(1))
+    part = {"text": "People copy tabs by hand.", "claims": [first]}
+    return {"problem": part, "who": part, "competitors": [], "first_version": [part, part], "leave_out": [], "risk": part,
+            "payment_test": {"steps": "Ask ten people.", "pass_mark": "Three pay."}}
+
+
+def test_brief_over_http(web, monkeypatch):
+    web.service.open_llm = lambda cfg: FakeLLM(briefing)
+    monkeypatch.setattr("demandradar.service.to_pdf", lambda text, **kw: b"%PDF " + text[:7].encode() + kw["title"].encode())
+    web("/api/start", {"mode": "run"})
+    finish(web.service)
+    monkeypatch.delenv(KEY)                                                       # a brief needs no Reddit
+    assert web("/api/brief.pdf", {"idea": 1})[0] == 400 and web("/api/start", {"mode": "brief", "idea": 9})[0] == 400
+    assert web("/api/start", {"mode": "brief", "idea": 1})[0] == 200
+    job = finish(web.service)
+    assert job.complete and "is ready" in job.view()["lines"][-1]
+    assert web.service.state()["run"]["id"] == 1                                  # not recorded as a run
+    brief = json.loads(web("/api/idea?id=1")[1])["brief"]
+    assert brief["current"] and "version" not in brief
+    assert web("/api/brief.pdf", {"idea": 1})[1] == b"%PDF # Tab \\Demand Radar brief"
+    assert web("/api/brief.pdf", {"idea": 1}, headers={"X-Demand-Radar": None})[0] == 403
+
+
+def test_a_bad_brief_is_explained_and_nothing_is_stored(root):
+    s = make(root, FakeLLM(lambda p: {} if p.startswith("BRIEF") else answer(p)))
+    s.start("run")
+    finish(s)
+    s.start("brief", idea_id=1)
+    job = finish(s)
+    assert not job.complete and "could not be written" in job.error and s.idea(1)["brief"] is None

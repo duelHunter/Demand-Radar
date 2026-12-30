@@ -139,7 +139,7 @@ def _version(brief: Brief, lens: Lens, runs: int) -> str:
 # --- checking answers ---
 
 
-def _text(value: object, shown: frozenset[int]) -> str:
+def clean_text(value: object, shown: frozenset[int]) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("an empty text was returned")
     unknown = {int(c) for c in _LABEL.findall(value)} - shown
@@ -158,8 +158,8 @@ def read_argument(data: object, shown: frozenset[int]) -> Argument:
             raise ValueError("a point cites no quote")
         if set(cited) - shown:
             raise ValueError(f"cited quotes that were not shown: {sorted(set(cited) - shown)}")
-        points.append((_text(p.get("text"), shown), tuple(dict.fromkeys(cited))))
-    return Argument(tuple(points), _text(data.get("verdict"), shown))
+        points.append((clean_text(p.get("text"), shown), tuple(dict.fromkeys(cited))))
+    return Argument(tuple(points), clean_text(data.get("verdict"), shown))
 
 
 def read_scores(data: object, criteria: tuple[str, ...], shown: frozenset[int]) -> dict[str, tuple[float, str]]:
@@ -173,10 +173,22 @@ def read_scores(data: object, criteria: tuple[str, ...], shown: frozenset[int]) 
             raise ValueError(f"unexpected or repeated criterion: {name!r}")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
             raise ValueError(f"{name} is not a number from 0 to 100")
-        out[name] = (float(value), _text(s.get("rationale"), shown))
+        out[name] = (float(value), clean_text(s.get("rationale"), shown))
     if len(out) != len(criteria):
         raise ValueError(f"criteria missing: {', '.join(c for c in criteria if c not in out)}")
     return out
+
+
+def ask_checked(llm: LLM, *, stage: str, model: str, system: str, prompt: str, schema: dict[str, Any],
+                read: Callable[[object], Any]) -> Any:
+    """What `read` makes of the answer. If it raises ValueError, the model is told why and asked once more."""
+    for attempt in range(1, TRIES + 1):
+        try:
+            return read(llm.complete_json(stage=stage, model=model, system=system, prompt=prompt, schema=schema).data)
+        except ValueError as exc:
+            if attempt == TRIES:
+                raise
+            prompt += f"\n\nYour previous answer was rejected: {exc}. Follow the rules exactly."
 
 
 # --- the stage ---
@@ -185,14 +197,11 @@ def read_scores(data: object, criteria: tuple[str, ...], shown: frozenset[int]) 
 def _review(llm: LLM, brief: Brief, lens: Lens, models: ModelsConfig, runs: int,
             ) -> tuple[dict[ReviewAgent, Argument], list[dict[str, tuple[float, str]]]]:
     def ask(agent: ReviewAgent, prompt: str, schema: dict[str, Any], read: Callable[[object], Any]) -> Any:
-        for attempt in range(1, TRIES + 1):
-            try:
-                return read(llm.complete_json(stage=STAGE, model=getattr(models, str(agent)),
-                                              system=lens.prompts[str(agent)], prompt=prompt, schema=schema).data)
-            except ValueError as exc:
-                if attempt == TRIES:
-                    raise ValueError(f"{agent}: {exc}") from exc
-                prompt += f"\n\nYour previous answer was rejected: {exc}. Follow the rules exactly."
+        try:
+            return ask_checked(llm, stage=STAGE, model=getattr(models, str(agent)), system=lens.prompts[str(agent)],
+                               prompt=prompt, schema=schema, read=read)
+        except ValueError as exc:
+            raise ValueError(f"{agent}: {exc}") from exc
 
     shown = brief.claim_ids
     arguments = {a: ask(a, f"REVIEW: {a}\n\n{brief.text}", ARGUMENT_SCHEMA, lambda d: read_argument(d, shown))
