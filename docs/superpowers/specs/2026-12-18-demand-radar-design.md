@@ -99,7 +99,7 @@ A bounded agent (hard caps on MCP calls and tokens per run) takes the lens's see
 Per item, an LLM call returns schema-validated claims (kind, speaker role, verbatim quote). A long discussion is split into parts of about 24,000 characters, in thread order, so every comment except those by bots is read and none are cut; each part may yield up to 40 claims. The quote check drops unsupported claims. Calls are batched and cached by (hash of each part, extractor version).
 
 ### 6.3 Cluster
-The LLM assigns claims to ideas in batches (no embeddings are available). Demand claims go first and may create ideas; competitor, market-price and counter-evidence claims may only join one. An assigned claim is never re-clustered, so results and manual merges stay stable. Manual split is not built yet.
+The LLM assigns claims to ideas in batches (no embeddings are available). Demand claims go first and may create ideas; competitor, market-price and counter-evidence claims may only join one. An assigned claim is never re-clustered, so results and manual merges stay stable. Ideas are merged in the interface: the kept idea takes over the other's quotes and payment searches, and the latest merge can be undone. The merged idea can then be reviewed on its own, outside a run. Splitting an idea that was never merged is not built yet.
 
 ### 6.4 Validate
 Plugin interface, registered by name: `gather(research, idea)` does targeted research and stores the discussions it reads; the pipeline then runs the normal extract and cluster stages on them, so new evidence passes the same quote check; `assess(db, idea)` records the result in plain code. The best-ranked ideas with at least 2 independent discussions are validated, up to a per-run maximum, and not again for 30 days.
@@ -112,7 +112,7 @@ Version 1 validator, **WTP mining**: gathers existing wtp claims and runs target
 4. **Cost of the problem**: hours lost or revenue at stake.
 5. **Frustration only**: counts for nothing.
 
-**Payment status is a badge, not a gate.** Each idea gets one of: `proven` (tier 1 or 2), `likely` (tier 3 or 4), `unproven` (nothing found). `unproven` means "not checked or not found", never "people won't pay". Public forums rarely state prices, so most ideas will start `unproven`.
+**Payment status is a badge, not a gate.** Each idea gets one of: `proven` (tier 1 or 2, from at least two different known people), `likely` (any other payment evidence, including tier 1 or 2 from one person), `unproven` (nothing found). Tier 1 or 2 evidence that is only `likely` scores no higher than tier 3. `unproven` means "not checked or not found", never "people won't pay". Public forums rarely state prices, so most ideas will start `unproven`.
 
 **Buyer type** (individual, professional, business) is extracted as a claim attribute and stored on the idea. It is a label for filtering and sorting only and never changes a score. Consumer ideas are first-class.
 

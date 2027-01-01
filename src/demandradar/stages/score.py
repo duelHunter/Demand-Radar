@@ -1,7 +1,7 @@
 """Stage 6: score and rank ideas. Plain code over stored evidence, so re-ranking is free.
 
 Two criteria are computed here: repeated demand (from independent discussions) and willingness
-to pay (from the strongest payment evidence). The others are judgements that the review panel
+to pay (from the strongest payment evidence, which counts fully only if two people back it). The others are judgements that the review panel
 stores in `scores`; until it has, they are left out, the remaining weights are rescaled, and the
 idea is marked provisional. A missing value is never treated as zero.
 """
@@ -14,8 +14,8 @@ from statistics import median
 
 from ..core.invariants import Independence, independence
 from ..core.lens import DEMAND, PAYMENT, Rubric
-from ..core.models import PaymentStatus
-from .cluster import payment_status_from_claims, supporting_kinds
+from ..core.models import ClaimKind, PaymentStatus
+from .cluster import OWN_MONEY, payment_status_from_claims, supporting_kinds
 
 
 @dataclass(frozen=True)
@@ -98,6 +98,7 @@ def _judged(conn: sqlite3.Connection, idea_id: int) -> dict[str, tuple[float, st
 def score_idea(conn: sqlite3.Connection, idea: sqlite3.Row, rubric: Rubric, *, judged: bool = True) -> ScoredIdea:
     ind = independence(conn, idea["id"])
     n = ind.independent_discussions
+    status = payment_status_from_claims(conn, idea["id"])
     found = {k: v for k, v in rubric.payment_values.items() if k in supporting_kinds(conn, idea["id"])}
     panel = {k: v for k, v in _judged(conn, idea["id"]).items()
              if k in rubric.weights and k not in (DEMAND, PAYMENT)} if judged else {}    # those two are computed
@@ -114,6 +115,9 @@ def score_idea(conn: sqlite3.Connection, idea: sqlite3.Row, rubric: Rubric, *, j
         best = max(found, key=lambda k: found[k])
         values[PAYMENT] = found[best]
         basis[PAYMENT] = f"strongest evidence: {best}"
+        if best in OWN_MONEY and status != PaymentStatus.PROVEN:
+            values[PAYMENT] = min(found[best], rubric.payment_values[str(ClaimKind.WTP_MARKET)])
+            basis[PAYMENT] += ", but not from two different people yet, so it counts less"
 
     total, payment_counted = combine(rubric.weights, values)
     if found and not payment_counted:
@@ -124,7 +128,7 @@ def score_idea(conn: sqlite3.Connection, idea: sqlite3.Row, rubric: Rubric, *, j
         total=round(total, 1),
         coverage=sum(rubric.weights[name] for name in values if name != PAYMENT) / other_weight,
         validation=validation_label(rubric, n),
-        payment_status=payment_status_from_claims(conn, idea["id"]),
+        payment_status=status,
         buyer_type=idea["buyer_type"], independence=ind,
         criteria=tuple(
             CriterionScore(name, w, values.get(name), basis.get(name, "not judged yet"),

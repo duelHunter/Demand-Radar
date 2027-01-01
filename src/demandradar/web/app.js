@@ -276,10 +276,50 @@ function brief(i) {
     h("p", { class: "hint" }, `Written by Claude on ${b.created}. The first version, the test and its pass mark are suggestions, not findings.`));
 }
 
+// Merging asks once more in the page itself, since it changes the list of ideas.
+function mergePart(i) {
+  const others = results.ideas.filter((x) => x.id !== i.id);
+  const choice = h("select", { id: "merge-with", "aria-label": "Idea to merge into this one" },
+    h("option", { value: "" }, "Choose an idea…"), others.map((x) => h("option", { value: x.id }, x.title)));
+  const ask = h("button", { type: "button", id: "merge", disabled: true }, "Merge into this idea");
+  const sure = h("div", { class: "sure", role: "group", "aria-label": "Confirm the merge", hidden: true });
+  const reset = () => { sure.hidden = true; ask.hidden = false; ask.disabled = !choice.value || jobRunning(); };
+  choice.addEventListener("input", reset);
+  ask.addEventListener("click", () => {
+    const other = others.find((x) => x.id === Number(choice.value));
+    const go = h("button", { type: "button", class: "primary", id: "merge-go", onclick: () => changeIdeas("/api/merge", { keep: i.id, drop: other.id }) }, "Merge");
+    sure.replaceChildren(h("p", {}, `“${other.title}” will become part of “${i.title}”, which keeps its name. All its quotes move here. Its own review and brief are deleted. You can undo the merge, but not get those two back.`),
+      h("div", { class: "row" }, go, h("button", { type: "button", onclick: () => { reset(); ask.focus(); } }, "Cancel")));
+    sure.hidden = false;
+    ask.hidden = true;
+    go.focus();
+  });
+  return h("details", { class: "merge", open: i.merged.length > 0 }, h("summary", {}, "Merge with another idea"),
+    i.merged.length ? h("p", {}, `Includes ${i.merged.map((t) => `“${t}”`).join(", ")}. `,
+      h("button", { type: "button", id: "unmerge", onclick: () => changeIdeas("/api/unmerge", { keep: i.id }) }, i.merged.length > 1 ? "Undo the last merge" : "Undo the merge")) : null,
+    h("p", { class: "hint" }, "If another idea is about the same thing, add its quotes to this one. Uses no Claude or Reddit calls."),
+    h("div", { class: "row" }, choice, ask), sure);
+}
+async function changeIdeas(path, body) {
+  try {
+    results = await api(path, body);
+    problem(null);
+    renderTable();
+    renderStats();
+    await loadDetail();
+    $("detail").focus({ preventScroll: true });
+  } catch (error) { problem(error); }
+}
+const jobRunning = () => Boolean(state.job && state.job.running);
+
 function updateResearch() {
   const button = $("research");
   if (!button) return;
-  const running = Boolean(state.job && state.job.running), list = missing(state.setup);
+  const running = jobRunning(), list = missing(state.setup);
+  const again = $("review-again");
+  if (again) again.disabled = running || !state.setup.claude;
+  $("merge").disabled = running || !$("merge-with").value;
+  for (const id of ["merge-go", "unmerge"]) if ($(id)) $(id).disabled = running;
   const write = $("write-brief");
   if (write) {
     write.disabled = running || !state.setup.claude;
@@ -294,13 +334,16 @@ function updateResearch() {
 function renderDetail(i) {
   const nothing = (i.payment_search ? `None found after ${i.payment_search}.` : "None found, and not searched for specifically yet.")
     + " That is not proof that people will not pay.";
-  $("detail").replaceChildren(
+  $("detail").replaceChildren(...[
     h("header", {}, h("h2", {}, i.title), h("button", { type: "button", onclick: close }, "Close")),
     h("p", {}, i.problem || "No description."),
     h("div", { class: "research" }, h("button", { type: "button", id: "research", onclick: () => act("/api/start", { mode: "idea", idea: i.id }) }, "Research this idea"),
       h("p", { class: "hint", id: "research-hint" }),
+      i.review_current ? null : [h("button", { type: "button", id: "review-again", onclick: () => act("/api/start", { mode: "review", idea: i.id }) }, i.review ? "Review again" : "Review this idea"),
+        h("p", { class: "hint" }, `${i.review ? "The evidence has changed since the last review. " : ""}Claude argues for and against the idea, then scores it. Uses about ${state.effort.calls_per_review} Claude calls and no Reddit calls.`)],
       i.brief && i.brief.current ? null : [h("button", { type: "button", id: "write-brief", onclick: () => act("/api/start", { mode: "brief", idea: i.id }) }, i.brief ? "Update the brief" : "Write a one-page brief"),
         h("p", { class: "hint", id: "brief-hint" })]),
+    mergePart(i),
     h("dl", { class: "facts" },
       h("dt", {}, "Score"), h("dd", {}, `${i.score} of 100${i.provisional ? " (provisional)" : ""}`),
       h("dt", {}, "Validation"), h("dd", {}, level(i.validation)),
@@ -316,7 +359,8 @@ function renderDetail(i) {
     quotes("Payment evidence", i.evidence.payment, nothing),
     i.evidence.payment.length && i.payment_search ? h("p", { class: "hint" }, `Checked with ${i.payment_search}.`) : "",
     quotes("Existing tools mentioned", i.evidence.tools),
-    quotes("Evidence against", i.evidence.against, "None found."));
+    quotes("Evidence against", i.evidence.against, "None found."),
+  ].filter(Boolean));                            // a part that does not apply is null, which would show as text
   updateResearch();
 }
 

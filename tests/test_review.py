@@ -9,7 +9,7 @@ from demandradar.core.lens import load_lens
 from demandradar.llm.client import FakeLLM, LLMError, MeteredLLM
 from demandradar.render.evidence import idea_review
 from demandradar.render.report import render_report
-from demandradar.stages.review import build_brief, review_ideas
+from demandradar.stages.review import build_brief, review_ideas, review_is_current
 from demandradar.stages.score import rank_ideas
 
 LENS = load_lens("lenses", "chrome_extension")
@@ -59,6 +59,8 @@ def test_repeated_only_when_the_evidence_changes(seed, conn):
 
 def test_choice_limit_and_order(seed, conn):
     big, paid = add(seed, "big", 5), add(seed, "paid", 1, kind="wtp_direct")
+    place = conn.execute("SELECT id FROM items WHERE external_id = 'paid0'").fetchone()[0]
+    seed.link(paid, seed.claim(place, seed.comment(place, author="another"), kind="wtp_direct"))
     add(seed, "small", 1)
     llm = FakeLLM(checked)
     r = review(conn, seed, llm, max_ideas=1)
@@ -178,3 +180,15 @@ def test_removed_quote_is_not_listed_and_usernames_are_masked(seed, conn):
     assert "some_person" not in text and "<b>" not in text
     conn.execute("DELETE FROM claims WHERE id = ?", (idea_review(conn, idea)["advocate"].points[0].claim_ids[0],))
     assert idea_review(conn, idea)["advocate"].points[0].claim_ids == ()
+
+
+def test_one_review_outside_a_run_leaves_the_runs_alone(seed, conn):
+    idea = add(seed, "alone", 1)
+    conn.commit()
+    now = lambda: review_is_current(conn, rank_ideas(conn, LENS.rubric)[0], LENS, ReviewConfig().scorer_runs)
+    assert not now()
+    done = review_ideas(conn, FakeLLM(checked), run_id=None, lens=LENS, models=ModelsConfig(), limits=ReviewConfig(), only=idea)
+    assert done.reviewed == 1 and now() and not conn.in_transaction
+    assert conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0] == 0
+    seed.link(idea, seed.claim(seed.item("more", author="z")))
+    assert not now()

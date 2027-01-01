@@ -32,7 +32,9 @@ from .sources.base import Source
 from .sources.mcp_client import McpClient
 from .sources.reddit import RedditSource
 from .stages.brief import current_version, write_brief
+from .stages.cluster import merge_ideas, merged_ideas, unmerge_idea
 from .stages.focus import begin, focus_of
+from .stages.review import review_ideas, review_is_current
 from .stages.score import ScoredIdea, rank_ideas
 
 log = logging.getLogger(__name__)
@@ -55,7 +57,7 @@ class UserError(RuntimeError):
 
 @dataclass
 class Job:
-    mode: str                          # "run", "resume", "idea" or "brief"
+    mode: str                          # "run", "resume", "idea", "brief" or "review"
     budget: Budget
     started_at: str = field(default_factory=db.utcnow)
     run_id: int | None = None
@@ -247,7 +249,7 @@ class Service:
                 # Only these stages need Reddit. A run on stored discussions has neither.
                 collect, refresh = bool({"collect", "validate", "focus"} & set(run["unfinished"])), False
                 idea_id = run["idea"]
-            elif mode in ("idea", "brief"):
+            elif mode in ("idea", "brief", "review"):
                 with self._reading(cfg) as conn:
                     if type(idea_id) is not int or conn is None or \
                             not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone():
@@ -281,6 +283,8 @@ class Service:
             conn = db.connect(self._db_path(cfg))
             if job.mode == "brief":
                 self._write_brief(job, cfg, lens, conn, llm)
+            elif job.mode == "review":
+                self._review_one(job, cfg, lens, conn, llm)
             elif collect:
                 job.lines.append("Connecting to Reddit...")
                 with self.open_source(cfg, conn, job.budget, refresh) as source:
@@ -321,6 +325,57 @@ class Service:
             raise UserError(f"The brief could not be written: {exc}. Try again.") from exc
         job.lines.append(f"The brief for \"{mask(idea.title)}\" is {'ready' if written else 'already up to date'}.")
         job.complete = True
+
+    def _review_one(self, job: Job, cfg: Config, lens: Lens, conn: sqlite3.Connection, llm: LLM) -> None:
+        """Like a brief, not recorded as a run."""
+        idea = self._find(conn, lens, job.idea_id)[1]
+        job.lines.append("Reviewing the idea...")
+        done = review_ideas(conn, MeteredLLM(llm, conn, job.budget), run_id=None, lens=lens, models=cfg.models,
+                            limits=cfg.review, only=idea.idea_id)
+        if done.stopped_because:
+            raise UserError("Stopped before the review was finished.")
+        if done.failed:
+            raise UserError("The review failed. Try again.")
+        rank, now = self._find(conn, lens, idea.idea_id)
+        job.lines.append(f"\"{mask(idea.title)}\" is now number {rank}, with a score of {now.total:g}." if done.reviewed
+                         else "The review is already up to date.")
+        write_report(conn, lens, self.root / cfg.output_dir)
+        job.complete = True
+
+    # -- merging ideas --
+
+    def _change_ideas(self, change: Callable[[sqlite3.Connection], Any]) -> dict[str, Any]:
+        """Apply a change made by hand and return the new results. Never while a job is using the ideas."""
+        with self._lock:
+            if self.job and self.job.running:
+                raise UserError("Wait until the current research has finished.")
+            cfg = self.config()
+            lens = self.lens(cfg)
+            with self._reading(cfg) as conn:
+                if conn is None:
+                    raise UserError("There are no results yet.")
+                change(conn)
+                write_report(conn, lens, self.root / cfg.output_dir)
+        return self.results()
+
+    def merge(self, keep_id: Any, drop_id: Any) -> dict[str, Any]:
+        """Move everything known about one idea into another."""
+        def change(conn: sqlite3.Connection) -> None:
+            for i in (keep_id, drop_id):
+                if type(i) is not int or not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (i,)).fetchone():
+                    raise UserError("That idea no longer exists.")
+            if keep_id == drop_id:
+                raise UserError("Choose a different idea to merge.")
+            merge_ideas(conn, keep_id, drop_id)
+        return self._change_ideas(change)
+
+    def unmerge(self, keep_id: Any) -> dict[str, Any]:
+        """Undo the latest merge into an idea."""
+        def change(conn: sqlite3.Connection) -> None:
+            if type(keep_id) is not int or not merged_ideas(conn, keep_id):
+                raise UserError("There is no merge to undo.")
+            unmerge_idea(conn, keep_id)
+        return self._change_ideas(change)
 
     # -- what the interface shows --
 
@@ -381,6 +436,8 @@ class Service:
             if brief:
                 brief["current"] = brief.pop("version") == current_version(conn, scored, lens)
             return {**self._summary(scored, payment_search(conn, idea_id)),
+                    "merged": [mask(m["title"]) for m in merged_ideas(conn, idea_id)],
+                    "review_current": review_is_current(conn, scored, lens, cfg.review.scorer_runs),
                     "review": {name: asdict(side) for name, side in review.items()} if review else None,
                     "brief": brief,
                     "criteria": [{**asdict(c), "basis": mask(c.basis)} for c in scored.criteria],

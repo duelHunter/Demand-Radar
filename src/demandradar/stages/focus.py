@@ -24,6 +24,7 @@ from ..render.evidence import idea_evidence
 from ..sources.base import ItemData, Source, SourceError
 from ..sources.flagging import flag_item
 from ..sources.ingest import save_thread
+from .cluster import merged_ideas
 from .collect import QUERIES_SCHEMA, candidate_line, clean_queries
 
 log = logging.getLogger(__name__)
@@ -70,8 +71,8 @@ def notes_of(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
 
 
 def _already_searched(conn: sqlite3.Connection, idea_id: int) -> list[dict[str, str]]:
-    rows = [r["reason"] for r in conn.execute(
-        "SELECT reason FROM work_items WHERE stage = ? AND key = ?", (STAGE, str(idea_id)))]
+    rows = [r["reason"] for i in [idea_id, *(m["id"] for m in merged_ideas(conn, idea_id))] for r in conn.execute(
+        "SELECT reason FROM work_items WHERE stage = ? AND key = ?", (STAGE, str(i)))]
     rows += [r["result"] for r in conn.execute("SELECT result FROM validations WHERE idea_id = ?", (idea_id,))]
     return [s for r in rows for s in json.loads(r).get("searches", [])]
 

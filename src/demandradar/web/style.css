@@ -97,7 +97,7 @@ tbody tr.on { background: var(--wash); box-shadow: inset 3px 0 var(--accent); }
 .none { padding: 28px 12px; color: var(--muted); text-align: center; }
 .pad { padding: 12px; }
 
-.detail { scroll-margin-top: 110px; padding: 18px 20px 24px; display: grid; gap: 18px; overflow-wrap: anywhere; }
+.detail { scroll-margin-top: 110px; padding: 18px 20px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; overflow-wrap: anywhere; }
 .detail header { display: flex; gap: 12px; justify-content: space-between; align-items: start; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; }
 .facts dt { color: var(--muted); }
@@ -105,6 +105,8 @@ tbody tr.on { background: var(--wash); box-shadow: inset 3px 0 var(--accent); }
 .criteria { display: grid; gap: 12px; }
 .criteria .row { flex-wrap: nowrap; align-items: baseline; }
 .research { display: grid; gap: 6px; justify-items: start; }
+.merge > :not(summary) { margin: 10px 0 0; } .merge select { flex: 1 1 200px; min-width: 0; } .merge .row { justify-content: start; gap: 8px; }
+.sure { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: 8px; } .sure[hidden] { display: none; }
 .brief dl { margin: 8px 0 14px; } .brief dt { font-weight: 600; margin-top: 10px; } .brief dd { margin: 2px 0 0; }
 .brief ul, .brief ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 .sides { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }

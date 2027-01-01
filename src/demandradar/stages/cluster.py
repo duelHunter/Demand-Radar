@@ -16,6 +16,7 @@ import re
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass
+from typing import Any
 
 from ..core.budget import BudgetExceeded
 from ..core.db import mark_work
@@ -55,6 +56,10 @@ CLUSTER_SCHEMA = {
     "required": ["new_ideas", "assignments"],
 }
 
+OWN_MONEY = (str(ClaimKind.WTP_DIRECT), str(ClaimKind.WTP_SPEND))   # the speaker's own money
+MIN_PAYERS = 2                 # one person is an anecdote, however often they say it
+_PAYMENT = {*OWN_MONEY, str(ClaimKind.WTP_MARKET), str(ClaimKind.WTP_COST)}
+
 _EXISTING_REF = re.compile(r"^I(\d+)$")
 _DEMAND = sorted(str(k) for k in DEMAND_KINDS)
 _NON_DEMAND = sorted(str(k) for k in ClaimKind if k not in DEMAND_KINDS)
@@ -84,13 +89,20 @@ def supporting_kinds(conn: sqlite3.Connection, idea_id: int) -> set[str]:
     }
 
 
+def payers(conn: sqlite3.Connection, idea_id: int) -> int:
+    """How many different known people say they would pay or already do. Unknown authors add none."""
+    return conn.execute(
+        "SELECT COUNT(DISTINCT e.author_hash) FROM idea_claims ic JOIN claim_evidence e ON e.claim_id = ic.claim_id"
+        " WHERE ic.idea_id = ? AND ic.stance = ? AND e.promotional = 0 AND e.kind IN (?, ?)",
+        (idea_id, str(Stance.SUPPORTS), *OWN_MONEY)).fetchone()[0]
+
+
 def payment_status_from_claims(conn: sqlite3.Connection, idea_id: int) -> PaymentStatus:
-    """proven: direct or spend evidence; likely: market or cost evidence; else unproven.
-    `unproven` means nothing found yet, never that people will not pay."""
-    kinds = supporting_kinds(conn, idea_id)
-    if kinds & {str(ClaimKind.WTP_DIRECT), str(ClaimKind.WTP_SPEND)}:
+    """proven: direct or spend evidence from at least MIN_PAYERS people; likely: any other payment
+    evidence; else unproven. `unproven` means nothing found yet, never that people will not pay."""
+    if payers(conn, idea_id) >= MIN_PAYERS:
         return PaymentStatus.PROVEN
-    if kinds & {str(ClaimKind.WTP_MARKET), str(ClaimKind.WTP_COST)}:
+    if supporting_kinds(conn, idea_id) & _PAYMENT:
         return PaymentStatus.LIKELY
     return PaymentStatus.UNPROVEN
 
@@ -244,20 +256,65 @@ def cluster_claims(
 
 
 def merge_ideas(conn: sqlite3.Connection, keep_id: int, drop_id: int) -> None:
-    """Merge one idea into another. The merge is recorded on the kept idea and, because
-    clustering never re-clusters linked claims, it persists across runs."""
+    """Merge one idea into another, which keeps its title and problem. Because clustering never
+    re-clusters linked claims, the merge persists across runs. What `unmerge_idea` needs is recorded
+    on the kept idea. The dropped idea's review and brief are deleted; its payment searches move."""
     if keep_id == drop_id:
         raise ValueError("cannot merge an idea into itself")
     keep = conn.execute("SELECT * FROM ideas WHERE id = ?", (keep_id,)).fetchone()
     drop = conn.execute("SELECT * FROM ideas WHERE id = ?", (drop_id,)).fetchone()
     if keep is None or drop is None:
         raise ValueError("unknown idea id")
+    def ids(query: str, idea_id: int) -> list[int]:
+        return [r[0] for r in conn.execute(query, (idea_id,))]
+
+    linked = "SELECT claim_id FROM idea_claims WHERE idea_id = ? ORDER BY claim_id"
+    override = json.loads(keep["manual_override"] or "{}")
+    override.setdefault("merged", []).append({
+        "id": drop_id, "run_id": drop["run_id"], "title": drop["title"], "problem": drop["problem"],
+        "override": drop["manual_override"], "claims": ids(linked, drop_id),
+        "shared": sorted(set(ids(linked, drop_id)) & set(ids(linked, keep_id))),
+        "validations": ids("SELECT id FROM validations WHERE idea_id = ? ORDER BY id", drop_id)})
     conn.execute(
         "INSERT OR IGNORE INTO idea_claims (idea_id, claim_id, stance)"
         " SELECT ?, claim_id, stance FROM idea_claims WHERE idea_id = ?", (keep_id, drop_id))
-    override = json.loads(keep["manual_override"] or "{}")
-    override.setdefault("merged", []).append({"id": drop_id, "title": drop["title"]})
+    conn.execute("UPDATE validations SET idea_id = ? WHERE idea_id = ?", (keep_id, drop_id))
     conn.execute("UPDATE ideas SET manual_override = ? WHERE id = ?", (json.dumps(override), keep_id))
     conn.execute("DELETE FROM ideas WHERE id = ?", (drop_id,))
     refresh_idea(conn, keep_id)
     conn.commit()
+
+
+def merged_ideas(conn: sqlite3.Connection, idea_id: int) -> list[dict[str, Any]]:
+    """What was merged into this idea, oldest first."""
+    row = conn.execute("SELECT manual_override FROM ideas WHERE id = ?", (idea_id,)).fetchone()
+    return json.loads(row["manual_override"] or "{}").get("merged", []) if row else []
+
+
+def unmerge_idea(conn: sqlite3.Connection, keep_id: int) -> int:
+    """Undo the latest merge into this idea and return the id of the idea brought back. Quotes found
+    since the merge stay with the kept idea. The id is a new one if another idea took the old one."""
+    merged = merged_ideas(conn, keep_id)
+    if not merged or "claims" not in merged[-1]:
+        raise ValueError("there is no merge to undo")
+    keep = conn.execute("SELECT manual_override FROM ideas WHERE id = ?", (keep_id,)).fetchone()
+    last = merged[-1]
+    taken = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (last["id"],)).fetchone()
+    back = conn.execute("INSERT INTO ideas (id, run_id, title, problem, manual_override) VALUES (?, ?, ?, ?, ?)",
+                        (None if taken else last["id"], last["run_id"], last["title"], last["problem"],
+                         last["override"])).lastrowid
+    shared = set(last["shared"])
+    for claim in last["claims"]:     # a quote removed since then has no link left to copy
+        conn.execute("INSERT INTO idea_claims (idea_id, claim_id, stance)"
+                     " SELECT ?, claim_id, stance FROM idea_claims WHERE idea_id = ? AND claim_id = ?",
+                     (back, keep_id, claim))
+        if claim not in shared:
+            conn.execute("DELETE FROM idea_claims WHERE idea_id = ? AND claim_id = ?", (keep_id, claim))
+    conn.executemany("UPDATE validations SET idea_id = ? WHERE id = ? AND idea_id = ?",
+                     [(back, v, keep_id) for v in last["validations"]])
+    override = {**json.loads(keep["manual_override"]), "merged": merged[:-1]}
+    conn.execute("UPDATE ideas SET manual_override = ? WHERE id = ?", (json.dumps(override), keep_id))
+    for idea_id in (keep_id, back):
+        refresh_idea(conn, idea_id)
+    conn.commit()
+    return back

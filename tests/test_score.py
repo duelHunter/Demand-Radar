@@ -25,6 +25,11 @@ def add_idea(seed, voices, kinds=(), title="idea"):
     return idea
 
 
+def second_payer(seed, idea):
+    item = seed.conn.execute("SELECT id FROM items ORDER BY id LIMIT 1").fetchone()[0]
+    seed.link(idea, seed.claim(item, seed.comment(item, author="payer 2"), kind="wtp_direct"))
+
+
 def judge(conn, idea, value, version="s1", names=JUDGED):
     for name in names:
         conn.execute("INSERT INTO scores (idea_id, criterion, value, rationale, scorer_version)"
@@ -57,6 +62,7 @@ def test_unjudged_criteria_are_left_out_and_marked(seed, conn):
 
 def test_fully_judged_idea_uses_all_weights(seed, conn):
     idea = add_idea(seed, voices=8, kinds=["wtp_direct"])
+    second_payer(seed, idea)
     judge(conn, idea, 50)
     s = rank_ideas(conn, RUBRIC)[0]
     assert not s.provisional and s.total == 70                            # (60*50 + 20*100 + 20*100) / 100
@@ -78,8 +84,16 @@ def test_labels_and_demand_values(n, label, value):
     assert validation_label(RUBRIC, n) == label and demand_value(RUBRIC, n) == value
 
 
+def test_one_payer_counts_no_more_than_a_paid_rival(seed, conn):
+    idea = add_idea(seed, voices=1, kinds=["wtp_direct"])
+    payment = lambda: next(c for c in rank_ideas(conn, RUBRIC)[0].criteria if c.name == "willingness_to_pay")
+    assert payment().value == RUBRIC.payment_values["wtp_market"] and "two different people" in payment().basis
+    second_payer(seed, idea)
+    assert payment().value == 100 and "two different people" not in payment().basis
+
+
 def test_payment_never_changes_the_label(seed, conn):
-    add_idea(seed, voices=2, kinds=["wtp_direct", "wtp_spend"])
+    second_payer(seed, add_idea(seed, voices=2, kinds=["wtp_direct", "wtp_spend"]))
     s = rank_ideas(conn, RUBRIC)[0]
     assert s.validation == "Weak" and s.payment_status == "proven"
 

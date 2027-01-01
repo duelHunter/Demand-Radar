@@ -112,6 +112,7 @@ def test_assess_reports_strongest_and_ignores_vendors(seed, conn):
 
 def test_selection(seed, conn):
     proven = idea_with(seed, 3, ["wtp_direct"], "proven")
+    seed.link(proven, seed.claim(seed.item("payer 2", author="payer 2", source="fake"), kind="wtp_direct"))
     lonely = idea_with(seed, 1, title="lonely")
     best, second, third = (idea_with(seed, n, title=f"i{n}") for n in (6, 5, 2))
     run_id, rep = gather(conn, model(), FakeSource([]), max_ideas=2)
@@ -229,7 +230,7 @@ def test_found_payment_evidence_changes_status_and_score(seed, conn):
     assert run_stages(conn, MeteredLLM(FakeLLM(full_model), conn, Budget()), FakeSource([thread("new")]), Config(),
                       LENS, run_id, said.append)
     after = rank_ideas(conn, LENS.rubric)[0]
-    assert (before.payment_status, after.payment_status) == ("unproven", "proven") and after.total > before.total
+    assert (before.payment_status, after.payment_status) == ("unproven", "likely") and after.total > before.total
     result = json.loads(conn.execute("SELECT result FROM validations WHERE idea_id = ?", (idea,)).fetchone()[0])
     assert result["strongest"] == "wtp_spend" and result["threads_read"] == 1
     text = render_report(conn, LENS.rubric)

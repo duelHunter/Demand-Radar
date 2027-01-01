@@ -129,6 +129,17 @@ def judged_criteria(lens: Lens) -> tuple[str, ...]:
     return tuple(name for name in lens.rubric.weights if name not in (DEMAND, PAYMENT))
 
 
+def review_is_current(conn: sqlite3.Connection, idea: ScoredIdea, lens: Lens, runs: int) -> bool:
+    """False if the idea has no review, or its evidence or a prompt changed since."""
+    return _stored_version(conn, idea.idea_id) == _version(build_brief(conn, idea), lens, runs)
+
+
+def _stored_version(conn: sqlite3.Connection, idea_id: int) -> str | None:
+    row = conn.execute("SELECT scorer_version FROM scores WHERE idea_id = ? ORDER BY id DESC LIMIT 1",
+                       (idea_id,)).fetchone()
+    return row["scorer_version"] if row else None
+
+
 def _version(brief: Brief, lens: Lens, runs: int) -> str:
     """Changes with the evidence or a prompt, which is when a review is out of date."""
     prompts = "".join(prompt_version(lens.prompts[str(a)]) for a in ReviewAgent)
@@ -238,12 +249,13 @@ def _qualifies(idea: ScoredIdea, limits: ReviewConfig) -> bool:
     return found >= limits.min_discussions or (found > 0 and idea.payment_status == PaymentStatus.PROVEN)
 
 
-def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int, lens: Lens, models: ModelsConfig,
+def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int | None, lens: Lens, models: ModelsConfig,
                  limits: ReviewConfig, say: Callable[[str], None] = lambda _: None,
                  only: int | None = None) -> ReviewReport:
     """Review the ideas with the best evidence that have no up-to-date review. Never raises for model
     or budget problems. Ideas already reviewed in this run count towards its limit.
-    `only` reviews that one idea instead, whether or not it would be chosen."""
+    `only` reviews that one idea instead, whether or not it would be chosen. Without a run id, the
+    outcome is not recorded as part of any run."""
     report = ReviewReport()
     if not judged_criteria(lens):
         return report
@@ -254,14 +266,18 @@ def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int, lens: Lens,
             if not brief.claim_ids:
                 continue             # nothing to argue from
             version = _version(brief, lens, limits.scorer_runs)
-            stored = conn.execute("SELECT scorer_version FROM scores WHERE idea_id = ? ORDER BY id DESC LIMIT 1",
-                                  (idea.idea_id,)).fetchone()
-            if stored is None or stored["scorer_version"] != version:
+            if _stored_version(conn, idea.idea_id) != version:
                 waiting.append((idea, brief, version))
     done = conn.execute("SELECT COUNT(*) FROM work_items WHERE run_id = ? AND stage = ? AND status = 'done'",
                         (run_id, STAGE)).fetchone()[0]
     now = waiting if only is not None else waiting[:max(0, limits.max_ideas - done)]
     report.left = len(waiting) - len(now)
+    def record(key: str, status: str, reason: str | None = None) -> None:
+        if run_id is None:
+            conn.commit()
+        else:
+            mark_work(conn, run_id, STAGE, key, status, reason)
+
     failures = 0
     for idea, brief, version in now:
         key = f"{idea.idea_id}:{version}"
@@ -274,7 +290,7 @@ def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int, lens: Lens,
         except (LLMError, ValueError) as exc:
             conn.rollback()
             log.warning("review of idea %s failed: %s", idea.idea_id, exc)
-            mark_work(conn, run_id, STAGE, key, "failed", str(exc)[:500])
+            record(key, "failed", str(exc)[:500])
             report.failed += 1
             failures += 1
             if failures >= MAX_FAILURES_IN_A_ROW:
@@ -282,7 +298,7 @@ def review_ideas(conn: sqlite3.Connection, llm: LLM, *, run_id: int, lens: Lens,
                 break
             continue
         failures = 0
-        mark_work(conn, run_id, STAGE, key, "done")
+        record(key, "done")
         report.reviewed += 1
         say(f"  Reviewed {report.reviewed} of {len(now)}: {idea.title}")
     return report

@@ -72,9 +72,10 @@ def test_failed_or_missing_answers_change_nothing_and_are_tried_again(seed, conn
     idea, _, _ = paying(seed, conn)
     for bad in (LLMError("busy"), {"answers": []}, {"answers": [{"id": 1, "label": "rich"}, "x"]}, {"claims": []}):
         assert run(check_payment, conn, seed, FakeLLM(bad)).failed == 1
-        assert payment_status_from_claims(conn, idea) == PaymentStatus.PROVEN
+        assert conn.execute("SELECT kind FROM claims").fetchone()[0] == "wtp_spend"
+        assert payment_status_from_claims(conn, idea) == PaymentStatus.LIKELY         # one person
     assert run(check_payment, conn, seed, FakeLLM(lambda p: checked(p, label="wtp_spend"))).failed == 0
-    assert payment_status_from_claims(conn, idea) == PaymentStatus.PROVEN
+    assert conn.execute("SELECT kind FROM claims").fetchone()[0] == "wtp_spend"
 
 
 def test_answers_for_other_quotes_are_ignored(seed, conn):

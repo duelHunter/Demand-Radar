@@ -127,6 +127,8 @@ def render_report(conn: sqlite3.Connection, rubric: Rubric, *, generated_at: str
         "- Every quote was checked word for word against the stored discussion.",
         "- Validation measures demand only. Weak means fewer than"
         f" {rubric.moderate_from} independent discussions; several comments in one discussion count once.",
+        "- \"Proven\" payment means at least two different people say they pay or would pay. \"Likely\" is anything less,"
+        " such as one person, the price of a rival product, or hours lost.",
         "- \"Unproven\" payment means nothing was found, not that people will not pay. It never lowers a score.",
         "- Scores are judgements from the rubric, not market statistics.",
     ]

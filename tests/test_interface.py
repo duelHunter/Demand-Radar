@@ -426,3 +426,58 @@ def test_a_bad_brief_is_explained_and_nothing_is_stored(root):
     s.start("brief", idea_id=1)
     job = finish(s)
     assert not job.complete and "could not be written" in job.error and s.idea(1)["brief"] is None
+
+
+# --- merging and reviewing one idea ---
+
+def two_ideas(service):
+    """After a run, a second idea about the same thing with one quote of its own."""
+    service.start("run")
+    finish(service)
+    with service._reading(service.config()) as conn:
+        conn.execute("INSERT INTO ideas (id, run_id, title, problem) VALUES (2, 1, 'Tab saver by u/someone', 'p')")
+        conn.execute("INSERT INTO claims (item_id, quote, kind, extractor_version) SELECT id, 'I copy tabs by hand',"
+                     " 'implicit_demand', 'v' FROM items WHERE external_id = 'x0'")
+        conn.execute("INSERT INTO idea_claims (idea_id, claim_id, stance) SELECT 2, MAX(id), 'supports' FROM claims")
+        conn.commit()
+
+
+def test_merge_review_again_and_undo_over_http(web, monkeypatch):
+    two_ideas(web.service)
+    monkeypatch.delenv(KEY)                                                       # none of this needs Reddit
+    get = lambda i=1: json.loads(web(f"/api/idea?id={i}")[1])
+    assert get()["review_current"] and get()["merged"] == [] and not get(2)["review_current"]
+    status, body, _ = web("/api/merge", {"keep": 1, "drop": 2})
+    assert status == 200 and [i["id"] for i in json.loads(body)["ideas"]] == [1]
+    assert get()["merged"] == ["Tab saver by [user]"] and not get()["review_current"]
+    assert web("/api/start", {"mode": "review", "idea": 1})[0] == 200
+    job = finish(web.service)
+    assert job.complete and "is now number 1, with a score of" in job.view()["lines"][-1] and get()["review_current"]
+    assert web.service.state()["run"]["id"] == 1                                  # not recorded as a run
+    status, body, _ = web("/api/unmerge", {"keep": 1})
+    assert status == 200 and {i["id"] for i in json.loads(body)["ideas"]} == {1, 2} and get()["merged"] == []
+
+
+def test_bad_merges_are_refused(web):
+    assert web("/api/merge", {"keep": 1, "drop": 2})[0] == 400                    # nothing stored yet
+    two_ideas(web.service)
+    for body in ({}, {"keep": 1, "drop": 1}, {"keep": 1, "drop": 9}, {"keep": True, "drop": 2}, {"keep": "1", "drop": 2}):
+        assert web("/api/merge", body)[0] == 400
+    assert web("/api/unmerge", {"keep": 1})[0] == 400
+    assert web("/api/merge", {"keep": 1, "drop": 2}, headers={"X-Demand-Radar": None})[0] == 403
+    web.service.job.running = True
+    assert b"finished" in web("/api/merge", {"keep": 1, "drop": 2})[1]
+    web.service.job.running = False
+    assert len(web.service.results()["ideas"]) == 2
+
+
+def test_a_failed_review_is_explained(root):
+    def failing(prompt):
+        if prompt.startswith("REVIEW"):
+            raise LLMError("busy")
+        return answer(prompt)
+    s = make(root)
+    two_ideas(s)
+    s.open_llm = lambda cfg: FakeLLM(failing)
+    s.start("review", idea_id=2)
+    assert finish(s).error == "The review failed. Try again." and s.idea(2)["review"] is None

@@ -148,6 +148,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/brief.pdf":
             self._send(200, service.brief_pdf(data.get("idea")), "application/pdf",
                        {"Content-Disposition": 'attachment; filename="demand-radar-brief.pdf"'})
+        elif self.path == "/api/merge":
+            self._json(service.merge(data.get("keep"), data.get("drop")))
+        elif self.path == "/api/unmerge":
+            self._json(service.unmerge(data.get("keep")))
         elif self.path == "/api/key":
             service.set_key(str(data.get("key") or ""))
             self._json(service.state())

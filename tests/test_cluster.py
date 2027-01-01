@@ -7,7 +7,7 @@ from demandradar.core.db import start_run
 from demandradar.core.invariants import independence
 from demandradar.llm.client import FakeLLM, LLMError, MeteredLLM
 from demandradar.stages.cluster import (
-    buyer_type_from_claims, cluster_claims, merge_ideas, payment_status_from_claims,
+    buyer_type_from_claims, cluster_claims, merge_ideas, merged_ideas, payers, payment_status_from_claims, refresh_idea, unmerge_idea,
 )
 
 
@@ -49,7 +49,7 @@ def test_demand_claims_create_an_idea_and_compute_status(conn, claims):
     rep = run(conn, llm)
     assert (rep.ideas_created, rep.claims_assigned) == (1, 3)
     idea = conn.execute("SELECT * FROM ideas").fetchone()
-    assert idea["title"] == "Tab export" and idea["payment_status"] == "proven"   # computed from wtp_direct
+    assert idea["title"] == "Tab export" and idea["payment_status"] == "likely"   # one person would pay
     assert {v[0] for v in links(conn).values()} == {idea["id"]}
 
 
@@ -174,8 +174,10 @@ def make_idea(seed, kinds_buyers):
     (["explicit_demand"], "unproven"),
     (["explicit_demand", "wtp_cost"], "likely"),
     (["explicit_demand", "wtp_market"], "likely"),
-    (["explicit_demand", "wtp_spend", "wtp_cost"], "proven"),
-    (["wtp_direct"], "proven"),
+    (["explicit_demand", "wtp_spend", "wtp_cost"], "likely"),       # one person is not proof
+    (["wtp_direct"], "likely"),
+    (["wtp_direct", "wtp_spend"], "proven"),
+    (["wtp_direct", "wtp_direct"], "proven"),
 ])
 def test_payment_status_ladder(seed, conn, kinds, expected):
     idea = make_idea(seed, [(k, None) for k in kinds])
@@ -187,6 +189,16 @@ def test_contradicting_claims_do_not_prove_payment(seed, conn):
     cid = seed.claim(seed.item("c"), kind="wtp_direct")
     seed.link(idea, cid, stance="contradicts")
     assert payment_status_from_claims(conn, idea) == "unproven"
+
+
+def test_one_person_repeating_it_or_an_unknown_author_does_not_prove_payment(seed, conn):
+    idea = seed.idea()
+    def say(ext, author, **kw):
+        seed.link(idea, seed.claim(seed.item(ext, author=author, **kw), kind="wtp_direct"))
+    say("one", "ann"), say("two", "ann"), say("three", None), say("four", None), say("ad", "seller", flag="vendor")
+    assert payers(conn, idea) == 1 and payment_status_from_claims(conn, idea) == "likely"
+    say("five", "bob")
+    assert payers(conn, idea) == 2 and payment_status_from_claims(conn, idea) == "proven"
 
 
 def test_buyer_type_majority_tie_and_absent(seed, conn):
@@ -216,9 +228,62 @@ def test_merge_moves_claims_records_override_and_persists(seed, conn):
     assert conn.execute("SELECT COUNT(*) FROM ideas WHERE id = ?", (b,)).fetchone()[0] == 0
     assert {r["claim_id"] for r in conn.execute("SELECT * FROM idea_claims WHERE idea_id = ?", (a,))} == {ca, cb}
     idea = conn.execute("SELECT * FROM ideas WHERE id = ?", (a,)).fetchone()
-    assert json.loads(idea["manual_override"])["merged"] == [{"id": b, "title": "B"}]
-    assert idea["payment_status"] == "proven"
+    assert [(m["id"], m["title"]) for m in json.loads(idea["manual_override"])["merged"]] == [(b, "B")]
+    assert idea["payment_status"] == "likely"
     with pytest.raises(ValueError):
         merge_ideas(conn, a, a)
     with pytest.raises(ValueError):
         merge_ideas(conn, a, 999)
+
+
+def snapshot(conn):
+    return ([tuple(r) for r in conn.execute("SELECT id, title, problem, payment_status, buyer_type FROM ideas ORDER BY id")],
+            [tuple(r) for r in conn.execute("SELECT idea_id, claim_id, stance FROM idea_claims ORDER BY 1, 2")],
+            [tuple(r) for r in conn.execute("SELECT id, idea_id FROM validations ORDER BY id")])
+
+
+@pytest.fixture
+def three(seed, conn):
+    """Three ideas with evidence for and against, one shared quote, and a payment search on B."""
+    ideas = [seed.idea(t) for t in "ABC"]
+    for i in ideas:
+        for n, kind in enumerate(["explicit_demand", "wtp_direct"]):
+            seed.link(i, seed.claim(seed.item(f"{i}-{n}", author=f"{i}-{n}"), kind=kind))
+        seed.link(i, seed.claim(seed.item(f"{i}-c"), kind="counter_evidence"), "contradicts")
+    shared = seed.claim(seed.item("shared", author="s"))
+    seed.link(ideas[0], shared), seed.link(ideas[1], shared)
+    conn.execute("INSERT INTO validations (idea_id, validator, result, created_at) VALUES (?, 'wtp', '{}', 'now')", (ideas[1],))
+    for i in ideas:
+        refresh_idea(conn, i)
+    conn.commit()
+    return ideas
+
+
+def test_merging_two_people_who_would_pay_proves_it_and_undo_restores_everything(three, conn):
+    a, b, c = three
+    before = snapshot(conn)
+    merge_ideas(conn, a, b)
+    assert conn.execute("SELECT payment_status FROM ideas WHERE id = ?", (a,)).fetchone()[0] == "proven"
+    assert conn.execute("SELECT idea_id FROM validations").fetchone()[0] == a
+    merge_ideas(conn, c, a)                                              # a merge into a merge
+    assert [m["title"] for m in merged_ideas(conn, c)] == ["A"]
+    assert unmerge_idea(conn, c) == a and [m["title"] for m in merged_ideas(conn, a)] == ["B"]
+    assert unmerge_idea(conn, a) == b
+    assert snapshot(conn) == before and not merged_ideas(conn, a)
+    with pytest.raises(ValueError):
+        unmerge_idea(conn, a)
+
+
+def test_undo_after_the_id_was_reused_and_a_quote_was_removed(three, seed, conn):
+    a, b, c = three
+    merge_ideas(conn, a, c)
+    new = seed.idea("New")
+    assert new == c                                                      # SQLite gives a freed last id out again
+    later = seed.claim(seed.item("later"))
+    seed.link(a, later)
+    gone = merged_ideas(conn, a)[0]["claims"][0]
+    conn.execute("DELETE FROM claims WHERE id = ?", (gone,))
+    back = unmerge_idea(conn, a)
+    assert back not in (a, b, new) and conn.execute("SELECT title FROM ideas WHERE id = ?", (new,)).fetchone()[0] == "New"
+    assert later in {r[0] for r in conn.execute("SELECT claim_id FROM idea_claims WHERE idea_id = ?", (a,))}
+    assert conn.execute("SELECT COUNT(*) FROM idea_claims WHERE idea_id = ?", (back,)).fetchone()[0] == 2
